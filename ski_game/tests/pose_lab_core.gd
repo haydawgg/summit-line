@@ -98,6 +98,8 @@ static func _mount_rail(s: Skier, r: Dictionary, t0: float, speed: float) -> boo
 static func apply_grab(s: Skier, grip: String, side: int) -> void:
 	_spawn(s, 10.0)
 	s._takeoff()
+	# This is a mid-flight hold, not a grab on the way into touchdown.
+	s._land_eta = 1.0
 	s.grab_name = grip
 	s.grab_side = side
 	_pose_steps(s, 240)

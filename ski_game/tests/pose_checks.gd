@@ -500,6 +500,57 @@ static func transition_checks(s: Skier) -> Dictionary:
 	return out
 
 
+## The golden poses show one hand per grab. Catch a wrong-ski tweak on
+## either side, including cross-body grabs, and follow it back to neutral.
+static func _check_single_grabs(s: Skier, failures: Array[String], verbose: bool) -> void:
+	for g in Core.GRABS:
+		var grip: String = g[0]
+		var side: int = g[1]
+		if side == 0:
+			continue
+		var label := "%s %s" % [grip, "right" if side > 0 else "left"]
+		Core._spawn(s, 10.0)
+		s._takeoff()
+		Core._pose_steps(s, 40)
+		s.update_visual(1.0, DT)
+		s._land_eta = 1.0
+		s.grab_name = grip
+		s.grab_side = side
+		var entry := _track(s, 180)
+		var cross := grip in ["Mute", "Japan", "Blunt"]
+		var held_right := (side > 0) != cross
+		var held := s.ski_r if held_right else s.ski_l
+		var free_ski := s.ski_l if held_right else s.ski_r
+		var lift := held.position.y - free_ski.position.y
+		var split := rad_to_deg(held.basis.z.angle_to(free_ski.basis.z))
+		if lift < 0.08 or split < 8.0:
+			failures.append("%s: held ski lift %.3f m, split %.1f deg" % [label, lift, split])
+		if _grab_reach_error(s) > float(GATES.grab):
+			failures.append("%s: lost hand contact at full tweak" % label)
+		s.grab_name = ""
+		var release := _track(s, 96)
+		if maxf(entry.x, release.x) > STEP_MAX_M or maxf(entry.y, release.y) > ANGLE_MAX_DEG:
+			failures.append("%s: grab discontinuity (entry %s, release %s)" % [label, entry, release])
+		var l := s.ski_l.transform
+		var r := s.ski_r.transform
+		if absf(l.origin.y - r.origin.y) > 0.002 or l.basis.z.angle_to(r.basis.z) > deg_to_rad(0.5):
+			failures.append("%s: skis failed to settle after release" % label)
+		# A late release should not leave the free tip hanging below the
+		# contact plane or drag the other ski out of the grabbing hand.
+		Core.apply_grab(s, grip, side)
+		s.update_visual(1.0, DT)
+		for i in 72:
+			s._land_eta = (72 - i) * DT
+			s._advance_pose(DT)
+			s.update_visual(1.0, DT)
+		if free_ski.position.y < 0.0 or free_ski.basis.z.angle_to(Vector3.BACK) > deg_to_rad(1.0):
+			failures.append("%s: free ski did not level for touchdown" % label)
+		if _grab_reach_error(s) > float(GATES.grab):
+			failures.append("%s: lost hand contact before touchdown" % label)
+		if verbose:
+			print("  %-18s held lift=%.3f m, split=%.1f deg" % [label, lift, split])
+
+
 ## Crash into the ragdoll and verify the ragdoll rig seam: joints stay in sync
 ## with rig_pose, bones keep their rest lengths within the particle slack, and
 ## the spine/orthonormality/finiteness invariants still hold.
@@ -759,6 +810,7 @@ static func run_suite(s: Skier, opts := {}) -> Dictionary:
 			print("  transition %-12s step=%.4f m/frame (%s @%s) rot=%.1f deg/frame (%s @%s)" % [
 				name, tv.x, tr.get("step_name", "?"), tr.get("step_frame", "?"),
 				tv.y, tr.get("angle_name", "?"), tr.get("angle_frame", "?")])
+	_check_single_grabs(s, failures, verbose)
 	# Skin data and renderer toggle.
 	var skin := skin_and_mode_checks(s)
 	for k in skin.errors:

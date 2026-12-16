@@ -2323,35 +2323,60 @@ func _pose(delta := 1.0 / 60.0) -> void:
 	var lower := Basis(Vector3.UP, _shift)
 	lf = lower * lf
 	rf = lower * rf
-	# Grab tweaks: the held ski is pulled up, down or across the body.
+	# Only the held ski follows the reaching hand. The free leg extends
+	# away from it after contact, then draws back in on release. Keep the
+	# offsets in ski space so a shifty swings both feet together.
+	var cross_grab := _pose_grab in ["Mute", "Japan", "Blunt"]
+	var held_right := (_pose_side > 0) != cross_grab
 	var tk := smoothstep(0.0, 1.0, _tweak) * grip
 	var tweak_l := Basis()
 	var tweak_r := Basis()
 	if tk > 0.0:
-		var pitch_t := 0.0
-		var roll_t := 0.0
-		match _pose_grab:
-			"Tip": pitch_t = -0.42
-			"Japan":
-				pitch_t = -0.28
-				roll_t = 0.50
-			"Tail": pitch_t = 0.38
-			"Blunt":
-				pitch_t = 0.30
-				roll_t = -0.35
-			"Mute": roll_t = 0.55
-			"Safety": roll_t = -0.45
-			"Truck Driver": pitch_t = -0.58
-		var t := Basis(Vector3.RIGHT, pitch_t * tk) * Basis(Vector3.BACK, roll_t * tk * float(_pose_side))
-		tweak_l = t
-		tweak_r = t
-		if _pose_grab == "Truck Driver":
-			# Both skis are held, so pull them to different angles for a wide
-			# two-ski silhouette instead of mirroring one tweak.
-			tweak_l = Basis(Vector3.RIGHT, -0.78 * tk) * Basis(Vector3.BACK, 0.15 * tk * float(_pose_side))
-			tweak_r = Basis(Vector3.RIGHT, -0.30 * tk) * Basis(Vector3.BACK, -0.15 * tk * float(_pose_side))
 		lf.y += 0.06 * tk
 		rf.y += 0.06 * tk
+		if _pose_grab == "Truck Driver":
+			# Both hands pull the skis up to different angles.
+			tweak_l = Basis(Vector3.RIGHT, -0.78 * tk)
+			tweak_r = Basis(Vector3.RIGHT, -0.30 * tk)
+		else:
+			var pitch_t := 0.0
+			var roll_t := 0.0
+			var free_pitch := 0.0
+			match _pose_grab:
+				"Tip":
+					pitch_t = -0.42
+					free_pitch = 0.12
+				"Japan":
+					pitch_t = -0.28
+					roll_t = 0.50
+					free_pitch = 0.19
+				"Tail":
+					pitch_t = 0.38
+					free_pitch = -0.14
+				"Blunt":
+					pitch_t = 0.30
+					roll_t = -0.35
+					free_pitch = -0.23
+				"Mute":
+					roll_t = 0.55
+					free_pitch = -0.24
+				"Safety":
+					roll_t = -0.45
+					free_pitch = 0.17
+			var held_tweak := Basis(Vector3.RIGHT, pitch_t * tk) * Basis(Vector3.BACK, roll_t * tk * float(_pose_side))
+			# Once in flight, level the free ski ahead of touchdown even if
+			# the player keeps holding on. Never move the grip target for it.
+			var free_w := tk * smoothstep(0.08, 0.30, _land_eta)
+			var free_tweak := Basis(Vector3.RIGHT, free_pitch * free_w)
+			var free_offset := lower * Vector3(0.07 if held_right else -0.07, -0.12, 0.09 if tail else -0.09) * free_w
+			if held_right:
+				tweak_r = held_tweak
+				tweak_l = free_tweak
+				lf += free_offset
+			else:
+				tweak_l = held_tweak
+				tweak_r = free_tweak
+				rf += free_offset
 	var body_xf := global_transform * pivot.transform
 	var body_l := Transform3D(lower * tweak_l * ski_basis, lf)
 	var body_r := Transform3D(lower * tweak_r * ski_basis, rf)
@@ -2627,8 +2652,7 @@ func _pose(delta := 1.0 / 60.0) -> void:
 			hand_l = hand_l.lerp(ski_l.transform * Vector3(0, 0.07, 0.58), grip)
 			hand_r = hand_r.lerp(ski_r.transform * Vector3(0, 0.07, 0.58), grip)
 		else:
-			var cross := _pose_grab in ["Mute", "Japan", "Blunt"]
-			var held := ski_r if (_pose_side > 0) != cross else ski_l
+			var held := ski_r if held_right else ski_l
 			var reach := 0.23
 			match _pose_grab:
 				"Tip": reach = 0.5

@@ -10,8 +10,16 @@ used.
   `Skeleton3D` rig (`--rig=skeletal`), quarter view.
 - `contact_sheet_segmented.png` — the same poses with the legacy overlapping
   rigid segments (`--rig=segmented`), kept as the visual baseline.
+- [One-handed grabs, before and after](grab_comparison.jpg) — the first
+  park kicker at the same frame and the Tip and Blunt quarter views. Both
+  columns use matching cameras, crops, and the segmented rig.
 - `../../ski_game/tests/golden/pose_golden.json` — checked-in joint and
   rig-pose snapshot for every scenario (`res://tests/golden/pose_golden.json`).
+
+Flight fixtures lower the reference snow plane by 0.85 m for rendering
+only. They take off in place, so a plane at boot height would hide the
+tips and tails of angled skis. Grab cameras also frame 0.34 m lower to fit
+the folded rider. Neither adjustment changes joint coordinates or gameplay.
 
 The contact sheets are for humans to review; the numeric gates in
 `ski_game/tests/pose_checks.gd` are authoritative for regressions.
@@ -72,6 +80,9 @@ engine/Godot_v4.8-stable_win64_console.exe --headless --path ski_game \
 - self-intersection clearance for helmet, hand, knee and shin shapes (>= 0);
 - grab hand contact to the binding target (all grabs + Truck Driver) and
   minimum pairwise grab silhouette difference (>= 0.15 m on leg/ski joints);
+- all six one-handed grabs on both sides: held-ski lift (>= 0.08 m),
+  ski pitch separation (>= 8 degrees), entry and release continuity,
+  a level free ski before touchdown, and a parallel stance after release;
 - skin weight sum/range, bone index range, bone table and bind table,
   renderer toggling and bib anchor children;
 - worst per-frame joint displacement (`<= 0.09 m`) and bone rotation
