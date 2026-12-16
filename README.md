@@ -10,13 +10,14 @@ A physics-driven alpine ski game made in **Godot 4.8**: a giant-slalom race and 
 
 - **Twin-stick body control.** No trick buttons: the left stick drives your legs and skis, the right stick coils your upper body. Hold ←/→ to wind up a spin and let go as you leave the lip — release early and the charge leaks away on the snow, release late and you take off twisted. Push ↑/↓ to load a flip. Tricks come out of motion and timing.
 - **Rigid-body flight.** Angular momentum is set at takeoff and conserved in the air. Tucking speeds rotation up; opening up (spotting) slows it down. Landings are graded: clean keeps your speed, sketchy scrubs speed, breaks your combo and briefly staggers you, and only crashes go to the ragdoll. Landing sideways catches an edge and kills the sideways slide.
-- **Momentum on the ground.** Hold tuck to absorb a compression (kicker transition, knuckle, roller or landing) and let go to extend and pump out with a push along the snow. Carving keeps speed; skidding scrubs it hard.
+- **Momentum on the ground.** Tap the brake to scrub speed without turning across the slope, or hold it for a full hockey stop. Hold tuck to absorb a compression (kicker transition, knuckle, roller or landing) and let go to extend and pump out with a push along the snow. Carving keeps speed; skidding scrubs it hard.
 - **Freestyle park.** S/M/L/XL kickers with real table, knuckle and landing geometry, plus boxes, rails and a kink rail with balance. Tricks are recognized from the motion: spins, flips, corks, rodeos and mistys, grabs, shiftys, slides and butters, with combo scoring. Rail and box entries are angle-sensitive: aligned mounts stay fast, skewed entries scrub speed and throw your balance, and a sideways hit catches an edge and bails.
 - **Giant slalom.** 36 gates, 4 jumps, gate penalties and trick time bonuses.
 - **Ragdoll crashes.** A mass-weighted position-based ragdoll with joint limits, snow friction, poles hanging from their straps, and skis that release on big crashes.
 - **Visuals.** Warped-ridge mountains with layered rock, snow held in gullies and on ledges, and drifting cloud shadows; a groomed piste with corduroy and sparkle; about 22k snow-laden conifers with four detail levels; diamond dust in the air; a cloud sky, ski tracks, snow spray, blue aerial haze and a split-tone grade. The rider has a lofted technical jacket — flared hem, tapered waist, shaped shoulders and a raised collar — with smooth tapered limbs instead of capsules. Each ski follows the snow under it independently — pitching over lips and knuckles, rolling with the local cross-slope and lifting clear of the surface instead of sinking in. Terrain and forest use distance-based detail levels, and F3 switches graphics presets.
 - **Replays and jump telemetry.** Runs are recorded deterministically (inputs and events) and replay exactly; F5 saves a copy, F6 watches it back. F7 shows a jump's pop timing against the lip, takeoff rates and how close the landing came to each crash limit.
-- **Synthesized audio.** Wind, ski-on-snow, impacts and UI sounds.
+- **Synthesized audio.** Centered wind, clean-edge hiss, directional skid and spray, impacts, and UI sounds.
+- **Find your line.** Advance park signs identify deck sizes and rail approaches; markings frame takeoffs, entries, and landings. The chase camera looks ahead to the terrain. Optional hints teach timing without steering or jumping for you.
 
 ## Running it
 
@@ -39,11 +40,12 @@ A gamepad is recommended. The sticks are radially dead-zoned, softened near the 
 | RT | Shift | Tuck: speed on the ground, faster rotation in the air; hold to absorb and release to pump |
 | LB / RB + left stick | Q / E | Grabs (tip, tail, safety, mute, japan, blunt; both = truck driver) |
 | Sticks pushed opposite | | Shifty |
-| B | X | Hockey stop (tap on a rail/box to switch up) |
+| B | X | On snow, tap for a speed check or hold for a hockey stop. On a rail or box, tap to switch up. |
 | Y | R | Respawn |
 | X | T | Set respawn marker (park) |
 | D-pad ← → / ↓ / ↑ | [ ] / Z / F4 | Spawn speed / switch stance / landing assist |
 | LB / RB on title | ← → / Tab | Change mode |
+| R3 | H | Toggle live hints (saved) |
 | | F1 | Input overlay |
 | | F2 | Toggle speed blur |
 | | F3 | Graphics quality (high / medium / low, saved) |
@@ -72,6 +74,8 @@ engine/Godot_v4.8-stable_win64_console.exe --headless --path ski_game --script r
 ```
 
 The checks replay the first park jump at 60, 75 and 144 Hz against the same 240 Hz simulation, and verify that a recorded run (including a mid-run respawn event) saved to disk and played back matches the original state exactly. They also cover stick shaping (radial dead zone, response curve, frame-rate-independent smoothing), pop charging, spin-release timing (released near the lip, leaked early, and twisted when held through takeoff), pumping absorbed compressions and landings, graded landings (clean, sketchy stagger/combo break and edge catch), per-ski snow following (lip clearance, local-normal roll and independent ski heights), rail style (entry angle scrub and balance jolt, sideways-entry bail, approach anticipation, pretzel-out and switch-up re-lock), grab contact, kink rails, box and rail impacts, ragdoll ground contact along limbs, skis and poles, graphics presets, animation drivers, and that exactly one terrain detail level is drawn per tile with full detail under the skier.
+
+Targeted Godot headless test scripts in `ski_game/tests/`: `speed_check.gd`, `course_wayfinding.gd`, `camera_framing.gd`, `sound_feedback.gd`, and `hud_onboarding.gd`. Run each in the same way as `regression.gd`.
 
 ## Credits
 

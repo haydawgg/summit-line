@@ -36,6 +36,8 @@ const RHO := 1.1
 const MAX_EDGE := 1.08
 const SIDECUT_R := 14.0
 const MAX_LAT_ACC := 24.0
+const BRAKE_PIVOT_RATE := 7.0  # rad/s into and out of the slide
+const BRAKE_UNLOAD := 0.97    # fraction of lateral grip shed in a neutral speed check
 const THIGH := 0.46
 const SHIN := 0.46
 const UPPER_ARM := 0.30
@@ -91,6 +93,7 @@ var body_basis := Basis()
 var ang_mom := Vector3.ZERO
 var controls := false
 var auto_brake := false
+var legacy_brake := false  # Only for playing input recordings made before speed checks.
 var fences_on := true
 
 var grounded: bool:
@@ -510,21 +513,39 @@ func _step_ground(dt: float) -> void:
 	if absf(butter) > 0.3:
 		yaw_rate += -_rx * 3.4 * absf(butter)
 
-	var vflat := Vector3(vel.x, 0.0, vel.z)
-	brake_s = move_toward(brake_s, _br, dt * 5.0)
-	if brake_s > 0.01 and vflat.length() > 1.0:
-		var vyaw := atan2(vflat.x, vflat.z)
+	# A speed check turns the skis across the slide, not the slide into a
+	# carve. Unload the edges as the feet pivot; leaning still bites enough
+	# to steer the check. Holding the brake continues into a full stop.
+	# Old replays use horizontal yaw and keep pivoting through release.
+	var releasing := not legacy_brake and _br <= 0.01
+	brake_s = move_toward(brake_s, _br, dt * (4.0 if releasing else 5.0))
+	var unload := 0.85 * brake_s
+	var line := Vector3(vel.x, 0.0, vel.z)
+	if brake_s > 0.01 and line.length() > 1.0:
+		if not legacy_brake:
+			# Inverse of projecting a horizontal heading onto this patch of snow.
+			line = vel - n * (vel.y / maxf(n.y, 0.001))
+		var vyaw := atan2(line.x, line.z)
 		if riding_switch:
 			vyaw = wrapf(vyaw + PI, -PI, PI)
 		var rel := wrapf(yaw - vyaw, -PI, PI)
-		var side := 1.0
-		if absf(steer) > 0.1:
-			side = -signf(steer)
-		elif absf(rel) > 0.05:
-			side = signf(rel)
-		var target := vyaw + side * deg_to_rad(80.0)
-		var diff := wrapf(target - yaw, -PI, PI)
-		yaw_rate = lerpf(yaw_rate, clampf(diff * 8.0, -7.0, 7.0), brake_s)
+		if not releasing:
+			var side := 1.0
+			if absf(steer) > 0.1:
+				side = -signf(steer)
+			elif absf(rel) > 0.05:
+				side = signf(rel)
+			var target := vyaw + side * deg_to_rad(80.0)
+			var diff := wrapf(target - yaw, -PI, PI)
+			yaw_rate = lerpf(yaw_rate, clampf(diff * 8.0, -BRAKE_PIVOT_RATE, BRAKE_PIVOT_RATE), brake_s)
+			if not legacy_brake:
+				unload = maxf(brake_s, _br) * lerpf(BRAKE_UNLOAD, 0.85, absf(steer))
+		elif controls and _stagger <= 0.0 and absf(butter) < 0.3:
+			# Release rolls the skis back onto the current travel line; let
+			# the next carve bite as they straighten. This is a foot pivot,
+			# not a body rotation to carry into a spin at takeoff.
+			yaw -= clampf(rel, -BRAKE_PIVOT_RATE * dt, BRAKE_PIVOT_RATE * dt)
+			unload = BRAKE_UNLOAD * smoothstep(0.0, 0.2, absf(rel))
 	yaw = wrapf(yaw + yaw_rate * dt, -PI, PI)
 	_ground_yaw_rate = yaw_rate
 	if absf(butter) > 0.5:
@@ -548,7 +569,7 @@ func _step_ground(dt: float) -> void:
 		var vdir := vel / spd
 		var fwd := f if vdir.dot(f) >= 0.0 else -f
 		var ang := vdir.signed_angle_to(fwd, n)
-		var grip := MAX_LAT_ACC * (1.0 - 0.85 * brake_s) * (1.0 - 0.55 * absf(butter))
+		var grip := MAX_LAT_ACC * (1.0 - unload) * (1.0 - 0.55 * absf(butter))
 		var max_turn := grip * dt / spd
 		var turn := clampf(ang, -max_turn, max_turn)
 		vel = vel.rotated(n, turn)
@@ -948,6 +969,8 @@ func _land(h: float) -> void:
 	state = St.GROUND
 	_rail_exit_t = 0.0
 	ground_n = n
+	if not legacy_brake:
+		brake_s = 0.0
 	smooth_up = up
 	edge = 0.0
 	ang_mom = Vector3.ZERO

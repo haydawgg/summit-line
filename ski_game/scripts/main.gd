@@ -327,6 +327,7 @@ func _setup_input() -> void:
 	_action("stance", [KEY_Z], [JOY_BUTTON_DPAD_DOWN], [])
 	_action("assist", [KEY_F4], [JOY_BUTTON_DPAD_UP], [])
 	_action("overlay", [KEY_F1], [], [])
+	_action("hints", [KEY_H], [JOY_BUTTON_RIGHT_STICK], [])
 	_action("speed_blur", [KEY_F2], [], [])
 	_action("quality", [KEY_F3], [], [])
 	_action("replay_watch", [KEY_F6], [], [])
@@ -505,6 +506,7 @@ func _build_world(m: int) -> void:
 func _reset_run() -> void:
 	_end_recording()
 	_play = null
+	skier.legacy_brake = false
 	_accumulator = 0.0
 	race_time = 0.0
 	penalty = 0.0
@@ -538,6 +540,7 @@ func _reset_run() -> void:
 	skier.update_visual()
 	trails.clear_all()
 	hud.hide_finish()
+	hud.clear_hints()
 	hud.combo(0, 0)
 	hud.set_mode(mode == Mode.PARK)
 
@@ -597,7 +600,7 @@ func _go() -> void:
 
 func _begin_recording() -> void:
 	_rec = Replay.new()
-	_rec.header = {"mode": mode, "assist": assist, "spawn_i": spawn_i, "spawn_switch": spawn_switch,
+	_rec.header = {"physics": 2, "mode": mode, "assist": assist, "spawn_i": spawn_i, "spawn_switch": spawn_switch,
 		"start": _start_args, "checkpoint_z": checkpoint_z, "next_gate": next_gate,
 		"has_marker": has_marker, "marker_pos": marker_pos, "marker_yaw": marker_yaw,
 		"date": Time.get_datetime_string_from_system()}
@@ -642,6 +645,8 @@ func start_replay(r: Replay) -> void:
 		mode = int(h.mode)
 		_build_world(mode)
 	_reset_run()
+	# Files from before the speed-check update omit the physics revision.
+	skier.legacy_brake = int(h.get("physics", 1)) < 2
 	assist = int(h.assist)
 	skier.assist = assist
 	hud.set_assist(ASSIST_NAMES[assist])
@@ -711,6 +716,7 @@ func _finish() -> void:
 
 
 func _respawn() -> void:
+	hud.clear_hints()
 	respawn_t = -1.0
 	_shaped_l = Vector2.ZERO
 	_shaped_r = Vector2.ZERO
@@ -864,6 +870,8 @@ func _on_jump_report(info: Dictionary) -> void:
 	if jump_log.size() > 32:
 		jump_log.pop_front()
 	hud.set_jumps(jump_log)
+	if _play == null and not autopilot:
+		hud.jump_hint(info)
 	if _telemetry_print or autopilot:
 		print(format_jump(info))
 
@@ -986,6 +994,12 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_F11:
 		var fs := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if fs else DisplayServer.WINDOW_MODE_FULLSCREEN)
+		return
+	if event.is_action_pressed("hints"):
+		hud.set_hints(not hud.hints_enabled)
+		if state != State.TITLE and not paused:
+			hud.message("HINTS " + ("ON" if hud.hints_enabled else "OFF"))
+		_save_config()
 		return
 	if event.is_action_pressed("overlay"):
 		hud.toggle_overlay()
@@ -1151,6 +1165,8 @@ func _process(delta: float) -> void:
 			course.gates.size(), clampf(skier.pos.z / end_z, 0.0, 1.0), delta)
 	hud.update_park(score, combo_t / COMBO_WINDOW, float(SPAWN_SPEEDS[spawn_i]) * 3.6, has_marker, spawn_switch)
 	hud.update_overlay(skier)
+	var live := (state == State.COUNTDOWN or state == State.RACE) and not autopilot and _play == null
+	hud.update_hints(skier, race_time, live, delta)
 	sfx.update(skier.speed, skier.grounded, skier.skid, skier.lat_acc, skier.is_crashed)
 	_update_rumble(delta)
 	_automation()
@@ -1755,6 +1771,7 @@ func _load_best() -> void:
 		best_score = cf.get_value("park", "best", 0)
 		quality = clampi(cf.get_value("settings", "quality", quality), 0, QUALITY_NAMES.size() - 1)
 		hud.blur_enabled = cf.get_value("settings", "speed_blur", hud.blur_enabled)
+		hud.set_hints(cf.get_value("settings", "hints", hud.hints_enabled))
 		if _assist_override < 0:
 			assist = clampi(cf.get_value("settings", "assist", assist), 0, ASSIST_NAMES.size() - 1)
 			skier.assist = assist
@@ -1771,5 +1788,6 @@ func _save_config() -> void:
 	cf.set_value("park", "best", best_score)
 	cf.set_value("settings", "quality", quality)
 	cf.set_value("settings", "speed_blur", hud.blur_enabled)
+	cf.set_value("settings", "hints", hud.hints_enabled)
 	cf.set_value("settings", "assist", assist)
 	cf.save(SAVE_PATH)

@@ -233,7 +233,11 @@ var count_label: Label
 var count_t := 0.0
 var title_box: Control
 var title_hint: Label
-var mode_label: Label
+var park_tab: Label
+var race_tab: Label
+var mode_tips: GridContainer
+var title_hints: Label
+var pause_hints: Label
 var mode_desc: Label
 var loading_label: Label
 var finish_box: PanelContainer
@@ -245,6 +249,21 @@ var _t := 0.0
 var _flash := 0.0
 var _park := false
 var _pad_on := true
+
+# Hints are presentation only. Neither input sampling nor replay data uses this state.
+const ACCENT := Color(1.0, 0.85, 0.3)
+const LIP_LOOKAHEAD := 2.1
+const RELEASE_LEAD := 0.14 # cue just before the lip to allow time to react
+var hints_enabled := true
+var hint_panel: ColorRect
+var hint_title: Label
+var hint_detail: Label
+var hint_track: ColorRect
+var hint_fill: ColorRect
+var _feedback := ""
+var _feedback_left := 0.0
+var _skid_time := 0.0
+var _skid_shown := false
 
 
 func _screen_effect(code: String) -> ColorRect:
@@ -380,9 +399,11 @@ func _ready() -> void:
 	telemetry.visible = false
 	add_child(telemetry)
 
+	_build_hints()
 	_build_title()
 	_build_finish()
 	_build_pause()
+	set_hints(true)
 	race_box.visible = false
 	park_box.visible = false
 
@@ -433,7 +454,7 @@ func _build_title() -> void:
 	var shade := TextureRect.new()
 	var gt := GradientTexture2D.new()
 	var g := Gradient.new()
-	g.set_color(0, Color(0.02, 0.05, 0.12, 0.62))
+	g.set_color(0, Color(0.02, 0.05, 0.12, 0.78))
 	g.set_color(1, Color(0.02, 0.05, 0.12, 0.0))
 	gt.gradient = g
 	gt.fill_from = Vector2(0, 0)
@@ -449,51 +470,39 @@ func _build_title() -> void:
 	v.offset_left = 80
 	v.offset_right = 980
 	v.alignment = BoxContainer.ALIGNMENT_CENTER
-	v.add_theme_constant_override("separation", 4)
+	v.add_theme_constant_override("separation", 10)
 	title_box.add_child(v)
 	v.add_child(_label("A L P I N E   F R E E S T Y L E", 17, font_bold, Color(1, 1, 1, 0.8), HORIZONTAL_ALIGNMENT_LEFT))
 	v.add_child(_label("SUMMIT LINE", 96, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT))
-	mode_label = _label("", 30, font_black, Color(1.0, 0.85, 0.3), HORIZONTAL_ALIGNMENT_LEFT)
-	v.add_child(mode_label)
-	mode_desc = _label("", 17, font_reg, Color(1, 1, 1, 0.8), HORIZONTAL_ALIGNMENT_LEFT)
+	var tabs := HBoxContainer.new()
+	tabs.add_theme_constant_override("separation", 24)
+	v.add_child(tabs)
+	park_tab = _label("FREESTYLE PARK", 27, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
+	race_tab = _label("GIANT SLALOM", 27, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
+	for tab in [park_tab, race_tab]:
+		tabs.add_child(tab)
+		var line := ColorRect.new()
+		line.color = ACCENT
+		_place(line, Control.PRESET_BOTTOM_WIDE, 0, 0, 0, 3)
+		tab.add_child(line)
+	mode_desc = _label("", 21, font_bold, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
 	v.add_child(mode_desc)
-	var sp := Control.new()
-	sp.custom_minimum_size = Vector2(0, 18)
-	v.add_child(sp)
-	var lines := [
-		["LEFT STICK", "legs & skis — carve, press nose/tail to butter, balance on rails"],
-		["RIGHT STICK", "upper body — hold ← → to coil a spin, let go as you leave the lip; ↑ ↓ loads a flip"],
-		["LT  hold · release", "pop — hold longer and deeper for a bigger ollie, release on the lip"],
-		["RT  hold · release", "tuck — absorb rollers and landings, let go to extend and pump; quicker air spin"],
-		["LB / RB + left stick", "grab — tip, tail, safety, mute, japan, blunt, both = truck driver"],
-		["sticks opposite", "shifty"],
-		["B · Y · X", "hockey stop / rail switch-up · respawn · set marker"],
-		["D-PAD", "← → spawn speed   ↓ switch stance   ↑ landing assist"],
-	]
-	for ln in lines:
-		var h := HBoxContainer.new()
-		h.add_theme_constant_override("separation", 16)
-		var k := _label(ln[0], 16, font_bold, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
-		k.custom_minimum_size = Vector2(200, 0)
-		h.add_child(k)
-		h.add_child(_label(ln[1], 16, font_reg, Color(1, 1, 1, 0.82), HORIZONTAL_ALIGNMENT_LEFT))
-		v.add_child(h)
-	var sp2 := Control.new()
-	sp2.custom_minimum_size = Vector2(0, 8)
-	v.add_child(sp2)
-	v.add_child(_label("Keyboard: WASD legs · arrows upper body · Space pop · Shift tuck · Q/E grab · X stop · R respawn · T marker · F1 input view · F2 blur · F3 graphics",
-		14, font_reg, Color(1, 1, 1, 0.6), HORIZONTAL_ALIGNMENT_LEFT))
-	v.add_child(_label("Land with your skis lined up to your travel (forward or switch) and your body square to the slope.",
-		14, font_reg, Color(1, 1, 1, 0.6), HORIZONTAL_ALIGNMENT_LEFT))
-	var sp3 := Control.new()
-	sp3.custom_minimum_size = Vector2(0, 18)
-	v.add_child(sp3)
-	title_hint = _label("A / SPACE  DROP IN        LB RB / TAB  CHANGE MODE", 21, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
+	mode_tips = GridContainer.new()
+	mode_tips.columns = 2
+	mode_tips.custom_minimum_size.y = 136
+	mode_tips.add_theme_constant_override("h_separation", 24)
+	mode_tips.add_theme_constant_override("v_separation", 6)
+	for i in 3:
+		mode_tips.add_child(_label("", 18, font_black, ACCENT, HORIZONTAL_ALIGNMENT_LEFT))
+		mode_tips.add_child(_label("", 19, font_reg, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT))
+	v.add_child(mode_tips)
+	title_hint = _label("SPACE / A   DROP IN       TAB / LB / RB   CHANGE MODE", 22, font_black, ACCENT, HORIZONTAL_ALIGNMENT_LEFT)
 	v.add_child(title_hint)
-	loading_label = _label("BUILDING MOUNTAIN…", 28, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
-	loading_label.set_anchors_preset(Control.PRESET_FULL_RECT)
+	loading_label = _label("BUILDING MOUNTAIN…", 22, font_black, ACCENT, HORIZONTAL_ALIGNMENT_LEFT)
 	loading_label.visible = false
-	title_box.add_child(loading_label)
+	v.add_child(loading_label)
+	title_hints = _label("", 17, font_bold, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
+	v.add_child(title_hints)
 
 
 func _build_finish() -> void:
@@ -524,13 +533,169 @@ func _build_finish() -> void:
 
 func _build_pause() -> void:
 	pause_box = ColorRect.new()
-	(pause_box as ColorRect).color = Color(0.02, 0.04, 0.1, 0.5)
+	(pause_box as ColorRect).color = Color(0.02, 0.04, 0.1, 0.86)
 	pause_box.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(pause_box)
-	var l := _label("PAUSED\n\nESC / START  resume     BACK / BACKSPACE  menu     Q  quit", 28, font_bold, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
-	l.set_anchors_preset(Control.PRESET_FULL_RECT)
-	pause_box.add_child(l)
+	var v := VBoxContainer.new()
+	v.set_anchors_preset(Control.PRESET_FULL_RECT)
+	v.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_theme_constant_override("separation", 12)
+	pause_box.add_child(v)
+	v.add_child(_label("PAUSED", 44, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
+	var grid := GridContainer.new()
+	grid.columns = 3
+	grid.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	grid.add_theme_constant_override("h_separation", 42)
+	grid.add_theme_constant_override("v_separation", 8)
+	v.add_child(grid)
+	var rows := [
+		["KEYBOARD", "GAMEPAD", "TECHNIQUE"],
+		["A / D   ·   W / S", "Left stick", "Carve and balance on rails   ·   press nose or tail to butter"],
+		["← / →   ·   ↑ / ↓", "Right stick", "Coil a spin and release at takeoff   ·   load a flip"],
+		["Space / Ctrl", "LT / A", "Pop: hold for height, release at the lip"],
+		["Shift", "RT", "Tuck to absorb bumps or spin faster   ·   let go to pump"],
+		["Q / E + WASD", "LB / RB + left stick", "Grab   ·   hold both for truck driver"],
+		["A / D + opposite arrow", "Opposite sticks", "Shifty"],
+		["X", "B", "On snow: tap for a speed check   ·   hold for a hockey stop"],
+		["X", "B", "On a rail or box: tap to switch up"],
+		["R", "Y", "Respawn"],
+		["T   ·   [ ]   ·   Z", "X   ·   D-pad ← →   ·   ↓", "Park: set a marker   ·   spawn speed   ·   switch stance"],
+		["F4", "D-pad ↑", "Cycle landing assist"],
+	]
+	for i in rows.size():
+		for cell in rows[i]:
+			grid.add_child(_label(cell, 18, font_bold if i == 0 else font_reg,
+					ACCENT if i == 0 else Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT))
+	v.add_child(_label("Land with your skis lined up with your travel, forward or switch, and your body square to the slope.",
+			17, font_reg, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
+	v.add_child(_label("F1  inputs     F2  blur     F3  quality     F5  save replay     F6  watch     F7  telemetry     F11  fullscreen",
+			17, font_reg, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
+	pause_hints = _label("", 18, font_bold, ACCENT, HORIZONTAL_ALIGNMENT_CENTER)
+	v.add_child(pause_hints)
+	v.add_child(_label("ESC / START   resume        BACKSPACE / BACK   menu        Q   quit", 22, font_bold, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
 	pause_box.visible = false
+
+
+func _build_hints() -> void:
+	hint_panel = ColorRect.new()
+	hint_panel.color = Color(0.02, 0.05, 0.1, 0.76)
+	_place(hint_panel, Control.PRESET_CENTER_BOTTOM, -310, -122, 310, -28)
+	hint_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(hint_panel)
+	hint_title = _label("", 22, font_black, ACCENT, HORIZONTAL_ALIGNMENT_CENTER)
+	_place(hint_title, Control.PRESET_TOP_WIDE, 0, 9, 0, 40)
+	hint_panel.add_child(hint_title)
+	hint_detail = _label("", 18, font_bold, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	_place(hint_detail, Control.PRESET_TOP_WIDE, 0, 41, 0, 73)
+	hint_panel.add_child(hint_detail)
+	hint_track = ColorRect.new()
+	hint_track.color = Color(1, 1, 1, 0.3)
+	_place(hint_track, Control.PRESET_BOTTOM_WIDE, 0, -6, 0, 0)
+	hint_panel.add_child(hint_track)
+	hint_fill = ColorRect.new()
+	hint_fill.color = ACCENT
+	hint_fill.anchor_bottom = 1.0
+	hint_track.add_child(hint_fill)
+	hint_panel.visible = false
+
+
+func set_hints(on: bool) -> void:
+	hints_enabled = on
+	var status := "H / R3   HINTS: " + ("ON" if on else "OFF")
+	title_hints.text = status + "       During a run: ESC / START for controls"
+	pause_hints.text = status
+	clear_hints()
+
+
+func clear_hints() -> void:
+	hint_panel.visible = false
+	_feedback_left = 0.0
+	_skid_time = 0.0
+	_skid_shown = false
+
+
+func _hint(heading: String, detail: String, progress := -1.0) -> void:
+	hint_panel.visible = true
+	hint_title.text = heading
+	hint_detail.text = detail
+	hint_track.visible = progress >= 0.0
+	hint_fill.anchor_right = clampf(progress, 0.0, 1.0)
+
+
+# Estimate only for a ramp on the skier's current line, not the nearest feature
+# by z alone. Park lanes can overlap and are not sorted by lip position.
+static func _lip_eta(s: Skier) -> float:
+	if s.vel.z < 3.0:
+		return INF
+	var best := INF
+	if s.terrain.park:
+		for f in s.terrain.features:
+			if f.kind == "kicker":
+				best = minf(best, _project_lip(s, f.lip, f.d, f.w * 0.5))
+	else:
+		for lip in Terrain.KICKERS:
+			best = minf(best, _project_lip(s, lip, 0.0, 6.0))
+	return best
+
+
+static func _project_lip(s: Skier, z: float, d: float, half_width: float) -> float:
+	var eta := (z - s.pos.z) / s.vel.z
+	if eta < 0.0 or eta > LIP_LOOKAHEAD:
+		return INF
+	var target := s.terrain.center_x(z) + d
+	return eta if absf(s.pos.x + s.vel.x * eta - target) <= half_width else INF
+
+
+func jump_hint(j: Dictionary) -> void:
+	if not hints_enabled or is_nan(float(j.lip_dist)) or j.result == "crash":
+		return
+	if float(j.pop) < 0.0:
+		_feedback = "For more air, hold Space / LT and release at the lip."
+	elif float(j.timing) < -RELEASE_LEAD:
+		_feedback = "Early pop. Hold a little longer on the next ramp."
+	elif float(j.timing) > 0.06:
+		_feedback = "Late pop. Let go just as your skis leave the snow."
+	else:
+		_feedback = "Pop on time. Try coiling a spin with ← / → or right stick."
+		if absf(float(j.get("spin", 0.0))) > 90.0:
+			_feedback = "Pop on time. F7 shows your spin and landing angles."
+	_feedback_left = 2.4
+
+
+func update_hints(s: Skier, elapsed: float, live: bool, delta: float) -> void:
+	_feedback_left = maxf(_feedback_left - delta, 0.0)
+	if not hints_enabled or not live or not s.grounded:
+		# An already charged pop can still fire just after leaving the lip.
+		if not (live and s.airborne and s.pop_charge > 0.0 and hint_track.visible):
+			hint_panel.visible = false
+		_skid_time = 0.0
+		return
+	var eta := _lip_eta(s)
+	if is_finite(eta):
+		var progress := (LIP_LOOKAHEAD - eta) / (LIP_LOOKAHEAD - RELEASE_LEAD)
+		if eta <= RELEASE_LEAD:
+			if s.pop_charge > 0.0:
+				_hint("RELEASE   SPACE / LT", "Pop off the lip.", 1.0)
+			else:
+				hint_panel.visible = false
+		elif s.in_pop > 0.22 and s.pop_charge == 0.0:
+			_hint("LET GO, THEN HOLD   SPACE / LT", "Start a fresh charge for this jump.", progress)
+		else:
+			_hint("HOLD   SPACE / LT" if s.pop_charge == 0.0 else "POP   ·   KEEP HOLDING",
+					"Release at the lip as the bar fills.", progress)
+	elif _feedback_left > 0.0:
+		_hint("TECHNIQUE", _feedback)
+	elif elapsed < 3.5:
+		_hint("CARVE   ·   A / D   or   LEFT STICK", "Ease into turns to keep your speed." if _park
+				else "Start turning early. Aim between the poles.")
+	else:
+		hint_panel.visible = false
+		if not _skid_shown:
+			_skid_time = _skid_time + delta if s.skid > 0.5 and s.brake_s < 0.1 and absf(s.butter) < 0.2 else 0.0
+			if _skid_time > 0.35:
+				_skid_shown = true
+				_feedback = "Skidding costs speed. Ease off the turn to regain grip."
+				_feedback_left = 2.0
 
 
 # --------------------------------------------------------------- updates --
@@ -564,16 +729,33 @@ func show_title(on: bool, park: bool) -> void:
 	speed_label.visible = not on
 	unit_label.visible = not on
 	assist_label.visible = not on
-	if on:
-		for label in [msg_label, trick_label, trick_pts, count_label]:
-			label.text = ""
-		_flash = 0.0
-	mode_label.text = ("◀   FREESTYLE PARK   ▶" if park else "◀   GIANT SLALOM   ▶")
-	mode_desc.text = ("Kickers S–XL, boxes, rails and a kink. Chain tricks into combos — bail and the combo is gone." if park
-		else "36 gates and 4 jumps. Missed gate +2 s; every clean 360 or flip takes 1 s off your time.")
+	if not on:
+		return
+	for label in [msg_label, trick_label, trick_pts, count_label]:
+		label.text = ""
+	_flash = 0.0
+	hint_panel.visible = false
+	park_tab.label_settings.font_color = ACCENT if park else Color.WHITE
+	race_tab.label_settings.font_color = Color.WHITE if park else ACCENT
+	park_tab.get_child(0).visible = park
+	race_tab.get_child(0).visible = not park
+	var tips: Array
+	if park:
+		mode_desc.text = "Link tricks on S–XL jumps and rails. Bail and you lose the combo."
+		tips = ["CARVE", "A / D or left stick to steer your skis.",
+				"POP", "Hold Space / LT. Release at the lip of the jump.",
+				"SPIN", "Hold ← / → or right stick sideways. Let go at takeoff."]
+	else:
+		mode_desc.text = "Race through 36 gates and 4 jumps. Each miss adds 2 seconds."
+		tips = ["CARVE", "A / D or left stick. Turn early to line up the next gate.",
+				"TUCK", "Hold Shift / RT for speed on the straights.",
+				"BONUS", "Each clean 360 or flip takes a second off your time."]
+	for i in tips.size():
+		(mode_tips.get_child(i) as Label).text = tips[i]
 
 
 func loading(on: bool) -> void:
+	title_hint.visible = not on
 	loading_label.visible = on
 
 
@@ -614,7 +796,7 @@ func update_race(t: float, penalty: float, bonus: float, kmh: float, passed: int
 		count_label.scale = Vector2.ONE * (1.0 + 0.22 * smoothstep(0.72, 0.95, count_t))
 		count_label.modulate = Color(1, 1, 1, clampf(count_t / 0.35, 0.0, 1.0))
 	if title_box.visible:
-		title_hint.modulate = Color(1, 1, 1, 0.6 + 0.4 * sin(_t * 3.0))
+		title_hint.modulate = Color(1, 1, 1, 0.9 + 0.1 * sin(_t * 3.0))
 	var sm := post.material as ShaderMaterial
 	blur.visible = blur_enabled and kmh > 80.0
 	if blur.visible:
@@ -705,6 +887,8 @@ func flash(a: float) -> void:
 
 func show_pause(on: bool) -> void:
 	pause_box.visible = on
+	if on:
+		hint_panel.visible = false
 
 
 func _row(a: String, b: String) -> HBoxContainer:

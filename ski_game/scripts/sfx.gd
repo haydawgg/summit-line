@@ -7,23 +7,28 @@ const RATE := 22050.0
 
 var _player: AudioStreamPlayer
 var _pb: AudioStreamGeneratorPlayback
+var _capacity := 0
 var _pool: Array[AudioStreamPlayer] = []
 var _pool_i := 0
 var _sounds := {}
 
+# Keep the audio stream's random draws independent of gameplay and frame rate.
+var _noise := RandomNumberGenerator.new()
 var _wind := 0.0
-var _carve := 0.0
-var _scrape := 0.0
-var _tw := 0.0
-var _tc := 0.0
-var _ts := 0.0
 var _cut := 0.02
-var _lp1 := 0.0
-var _lp2 := 0.0
-var _lp3 := 0.0
-var _lp4 := 0.0
-var _gust := 0.0
+var _wind_lp := 0.0
+var _wind_body := 0.0
 var _gust_t := 0.0
+
+var _edge := 0.0
+var _slide := 0.0
+var _slide_body := 0.0
+var _pan := 0.0
+var _brush := 0.0
+var _crust := 0.0
+var _grain := 1.0
+var _grain_target := 1.0
+var _grain_left := 0
 
 
 func _ready() -> void:
@@ -38,6 +43,7 @@ func _ready() -> void:
 	add_child(_player)
 	_player.play()
 	_pb = _player.get_stream_playback()
+	_capacity = _pb.get_frames_available()
 	for i in 6:
 		var p := AudioStreamPlayer.new()
 		add_child(p)
@@ -66,39 +72,85 @@ func play(name: String, vol_db := 0.0, pitch := 1.0) -> void:
 	p.play()
 
 
+func _queue_target(frame_time: float, mix_period: float) -> int:
+	# Filling the entire power-of-two ring queues ~186 ms at 22.05 kHz.
+	# Reserve one actual hardware mix, two video frames and a resampler
+	# block. Some drivers mix ~93 ms at once, others only ~12 ms.
+	if mix_period <= 0.0:
+		return _capacity  # driver hasn't mixed its first buffer yet
+	var lead := maxf(0.055, mix_period + 2.0 * frame_time + 128.0 / RATE)
+	return mini(_capacity, ceili(RATE * lead))
+
+
 func update(spd: float, grounded: bool, skid: float, lat_acc: float, crashed: bool) -> void:
 	if not _pb:
 		return
-	_tw = clampf(spd / 40.0, 0.0, 1.0)
-	_tw = 0.04 + _tw * _tw * 0.9
-	var on_snow := grounded and not crashed and spd > 1.0
-	_tc = (clampf(spd / 25.0, 0.0, 1.0) * (0.35 + clampf(absf(lat_acc) / 25.0, 0.0, 1.0) * 0.65)) if on_snow else 0.0
-	_ts = (skid * clampf(spd / 12.0, 0.0, 1.0)) if on_snow else 0.0
-	var target_cut := lerpf(0.015, 0.11, clampf(spd / 40.0, 0.0, 1.0))
-	var n := _pb.get_frames_available()
-	if n <= 0:
-		return
+	var period := AudioServer.get_time_since_last_mix() + AudioServer.get_time_to_next_mix()
+	var queued := _capacity - _pb.get_frames_available()
+	var n := _queue_target(get_process_delta_time(), period) - queued
+	if n > 0:
+		_pb.push_buffer(_render_bed(n, spd, grounded, skid, lat_acc, crashed))
+
+
+func _render_bed(n: int, spd: float, grounded: bool, skid: float, lat_acc: float, crashed: bool) -> PackedVector2Array:
+	var speed := clampf(spd / 40.0, 0.0, 1.0)
+	var target_wind := 0.04 + speed * speed * 0.75
+	var target_cut := lerpf(0.015, 0.11, speed)
+	var contact := smoothstep(0.8, 4.0, spd) if grounded and not crashed else 0.0
+	# A saturated lateral force can be a carve OR a skid. Let slip replace
+	# the clean edge hiss rather than just piling another noise on top.
+	var load_side := clampf(lat_acc / 24.0, -1.0, 1.0)
+	var slip := smoothstep(0.03, 0.78, skid)
+	var glide := contact * clampf(spd / 25.0, 0.0, 1.0)
+	var target_edge := glide * (0.32 + 0.68 * absf(load_side)) * (1.0 - slip)
+	var target_slide := contact * clampf(spd / 12.0, 0.0, 1.0) * slip
+	# Positive yaw turns left: the outside (right) ski carries more load.
+	var target_pan := 0.28 * load_side * contact
+	# Pass a new patch of broken snow roughly every 14 cm.
+	var grain_frames := maxi(1, roundi(0.14 * RATE / maxf(spd, 6.0)))
+
 	var buf := PackedVector2Array()
 	buf.resize(n)
 	for i in n:
-		_wind += (_tw - _wind) * 0.0004
-		_carve += (_tc - _carve) * 0.002
-		_scrape += (_ts - _scrape) * 0.003
+		_wind += (target_wind - _wind) * 0.0004
 		_cut += (target_cut - _cut) * 0.0005
 		_gust_t += 1.0 / RATE
-		var w := randf() * 2.0 - 1.0
-		var w2 := randf() * 2.0 - 1.0
-		_lp1 += (w - _lp1) * _cut
-		_lp2 += (_lp1 - _lp2) * _cut
+		var w := _noise.randf() * 2.0 - 1.0
+		_wind_lp += (w - _wind_lp) * _cut
+		_wind_body += (_wind_lp - _wind_body) * _cut
 		var gust := 0.75 + 0.25 * sin(_gust_t * 0.9) * sin(_gust_t * 0.37 + 1.0)
-		var wind := _lp2 * 4.0 * _wind * gust
-		_lp3 += (w2 - _lp3) * 0.45
-		var hiss := (w2 - _lp3) * _carve * 0.22
-		_lp4 += (w - _lp4) * 0.12
-		var scrape := _lp4 * _scrape * 1.1
-		var s := clampf(wind + hiss + scrape, -1.0, 1.0)
-		buf[i] = Vector2(s + hiss * 0.3, s - hiss * 0.3)
-	_pb.push_buffer(buf)
+		var wind := _wind_body * 3.0 * _wind * gust
+
+		_edge += (target_edge - _edge) * 0.003
+		_slide += (target_slide - _slide) * 0.005
+		_slide_body += (_slide - _slide_body) * 0.00055
+		_pan += (target_pan - _pan) * 0.0015
+		if _grain_left <= 0:
+			_grain_target = _noise.randf_range(0.55, 1.45)
+			_grain_left = grain_frames
+		_grain_left -= 1
+		_grain += (_grain_target - _grain) * 0.06
+		# Split the snow noise into a fine cutting edge and a rougher mid band.
+		# The fast envelope outruns the slow one only at breakaway: a short
+		# burst of spray without repeatedly firing samples during a long slide.
+		var snow := _noise.randf() * 2.0 - 1.0
+		_brush += (snow - _brush) * 0.42
+		_crust += (_brush - _crust) * 0.13
+		var spray := maxf(0.0, _slide - _slide_body)
+		var hiss := (snow - _brush) * (0.23 * _edge + 0.26 * spray)
+		var scrape := (_brush - _crust) * _grain * _slide * 0.54
+		var skis := hiss + scrape
+		var mix := wind + skis
+		var side := skis * _pan
+		# Tame coincident gust and spray peaks without clipping one ear or
+		# shifting the image. Linear to 0.75, then approach 1.0 smoothly.
+		var pair := Vector2(mix - side, mix + side)
+		var peak := absf(mix) + absf(side)
+		if peak > 0.75:
+			var excess := peak - 0.75
+			pair *= (0.75 + excess / (1.0 + 4.0 * excess)) / peak
+		buf[i] = pair
+	return buf
 
 
 # ------------------------------------------------------------- synthesis --

@@ -106,9 +106,11 @@ func _test_replay() -> void:
 	if r == null:
 		return
 	_check(r.events.size() == 1, "Replay lost the respawn event")
+	_check(int(r.header.get("physics", 1)) == 2, "New replay did not record the braking revision")
 	game.autopilot = false
 	game.jump_log.clear()
 	game.start_replay(r)
+	_check(not game.skier.legacy_brake, "New replay used legacy braking")
 	for i in 900:
 		game._process(1.0 / 60.0)
 	var again := _snapshot()
@@ -118,6 +120,14 @@ func _test_replay() -> void:
 		print("replay ", again)
 	game._process(1.0 / 60.0)
 	_check(game.state == game.State.TITLE, "Replay did not end")
+	# A stored replay from before the braking revision has no physics field.
+	r.header.erase("physics")
+	game.start_replay(r)
+	_check(game.skier.legacy_brake, "Old replay did not select legacy braking")
+	game._respawn()
+	_check(game.skier.legacy_brake, "Respawn changed the braking model of an old replay")
+	game._reset_run()
+	_check(not game.skier.legacy_brake, "Legacy braking leaked out of replay")
 	game.auto_trick = {"grab": "rtip"}
 
 
