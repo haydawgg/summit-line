@@ -48,6 +48,7 @@ A gamepad is recommended. The sticks are radially dead-zoned, softened near the 
 | | F2 | Toggle speed blur |
 | | F3 | Graphics quality (high / medium / low, saved) |
 | | F5 / F6 / F7 | Save replay / watch replay / jump telemetry |
+| L3 | C | During replay, switch between chase and a close side view to check grabs, rotation and landing angle |
 | | F11 | Fullscreen |
 
 ## Project layout

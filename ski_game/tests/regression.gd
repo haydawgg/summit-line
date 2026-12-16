@@ -97,6 +97,14 @@ func _test_replay() -> void:
 		if i == 90:
 			game._run_event("respawn")
 		game._process(1.0 / 60.0)
+	var click := InputEventJoypadButton.new()
+	click.button_index = JOY_BUTTON_LEFT_STICK
+	click.pressed = true
+	var key := InputEventKey.new()
+	key.physical_keycode = KEY_C
+	key.pressed = true
+	game._unhandled_input(key)
+	_check(game.cam.current, "Replay camera changed a live run")
 	var live := _snapshot()
 	var jumps := game.jump_log.size()
 	_check(jumps > 0, "No jump was reported")
@@ -110,13 +118,26 @@ func _test_replay() -> void:
 	game.jump_log.clear()
 	game.start_replay(r)
 	for i in 900:
+		if i == 30 or i == 600:
+			game._unhandled_input(key)
+			_check(not game.cam.current, "Replay did not switch to side view")
+		if i == 500:
+			game._unhandled_input(click)
+			_check(game.cam.current, "Replay did not switch back to chase")
 		game._process(1.0 / 60.0)
+		if i == 90 or i == 660:  # recorded respawn, then mid-spin
+			var view := game.get_viewport().get_camera_3d()
+			var fwd := game.terrain.course_dir(game.skier.pos.z)
+			_check(view != game.cam and absf(view.global_basis.z.dot(fwd)) < 0.05,
+					"Replay lost its side angle")
+			_check(view.is_position_in_frustum(game.skier.render_focus), "Replay lost the skier")
 	var again := _snapshot()
 	_check(again == live, "Replay diverged from the run")
 	if again != live:
 		print("live   ", live)
 		print("replay ", again)
 	game._process(1.0 / 60.0)
+	_check(game.cam.current, "Side view leaked onto the title")
 	_check(game.state == game.State.TITLE, "Replay did not end")
 	game.auto_trick = {"grab": "rtip"}
 
