@@ -47,6 +47,7 @@ func _run() -> void:
 	_test_pump(game.skier)
 	_test_landings(game.skier)
 	_test_ski_follow(game.skier)
+	_test_rail_style(game.skier)
 	_test_rails(game.skier)
 	_test_crash(game.skier)
 	game.free()
@@ -522,6 +523,94 @@ func _test_ski_follow(s: Skier) -> void:
 	s.update_visual(1.0, 1.0 / 60.0)
 	_check(absf(s.ski_l.global_position.y - s.ski_r.global_position.y) > 0.002,
 		"Skis did not take independent terrain heights")
+	s.controls = true
+
+
+## Rail style: entry angle scrubs speed, throws balance or bails when sideways;
+## aligned entries lock cleanly; approach anticipation, exit pretzel and
+## switch-up re-lock drivers fire.
+func _test_rail_style(s: Skier) -> void:
+	for input in ["in_lx", "in_ly", "in_rx", "in_ry", "in_pop", "in_tuck", "in_brake"]:
+		s.set(input, 0.0)
+	s.in_grab_l = false
+	s.in_grab_r = false
+	s.controls = false
+	var r := {}
+	var r_idx := -1
+	for idx in s.rails.size():
+		var rr: Dictionary = s.rails[idx]
+		if rr.kind == "rail" and not rr.has("next") and not rr.has("prev"):
+			r = rr
+			r_idx = idx
+			break
+	_check(not r.is_empty(), "No flat rail for entry angle test")
+	if r.is_empty():
+		return
+	var a: Vector3 = r.a
+	var b: Vector3 = r.b
+	var dir := (b - a).normalized()
+	var mid := a.lerp(b, 0.5)
+	var flat := Vector3(dir.x, 0.0, dir.z).normalized()
+	var side := flat.cross(Vector3.UP).normalized()
+	var rail_yaw := atan2(flat.x, flat.z)
+	# Sideways entry catches an edge.
+	s.respawn(s.terrain.point(mid.x, mid.z), rail_yaw, 0.0)
+	s._takeoff()
+	s.pos = mid + Vector3.UP * 0.25
+	s.vel = side * 7.0
+	s.body_basis = Basis(Vector3.UP.cross(side).normalized(), Vector3.UP, side)
+	s._try_rail()
+	_check(s.is_crashed and s.crash_reason.begins_with("rail entry"),
+		"Sideways rail entry did not bail (%s)" % s.crash_reason)
+	# Aligned entry locks cleanly; a 30-degree entry scrubs speed and kicks balance.
+	s.respawn(s.terrain.point(mid.x, mid.z), rail_yaw, 0.0)
+	s._takeoff()
+	s.pos = mid + Vector3.UP * 0.25
+	s.vel = flat * 8.0
+	s.body_basis = Basis(Vector3.UP.cross(flat).normalized(), Vector3.UP, flat)
+	_check(s._try_rail() and s.on_rail, "Aligned rail entry did not lock")
+	var clean_speed := s.rail_speed
+	var clean_bal := absf(s.rail_bal_v)
+	var clean_entry := s._rail_entry
+	_check(clean_entry > 0.0 and clean_entry < 0.5, "Aligned entry jolt too big (%.2f)" % clean_entry)
+	# Leave cleanly: pretzel-out envelope should rise on the first air ticks.
+	s._leave_rail(false)
+	_check(s._rail_leave_side != 0.0 and s._rail_leave_t == 0.0, "Rail exit driver missing")
+	for i in 10:
+		s.step(DT)
+	_check(s._rail_leave_amp > 0.15, "Pretzel-out animation did not play (%.2f)" % s._rail_leave_amp)
+	# Re-lock the same rail as a switch-up after clearing the exit timer.
+	s._rail_exit_t = 0.0
+	s._pending_rail = {"idx": r_idx, "kind": r.kind, "rel": 0.0, "rel2": 0.0,
+		"dist": 0.0, "switchups": 0, "spin_on": 0.0}
+	s.state = Skier.St.AIR
+	s.pos = mid + Vector3.UP * 0.25
+	s.vel = flat * 6.0
+	s.body_basis = Basis(Vector3.UP.cross(flat).normalized(), Vector3.UP, flat)
+	s._try_rail()
+	_check(s.on_rail and int(s._pending_rail.get("switchups", 0)) == 1 and s._switchup_t <= 0.001,
+		"Switch-up re-lock did not register")
+	# Oblique entry scrubs speed and throws the balance.
+	s.respawn(s.terrain.point(mid.x, mid.z), rail_yaw, 0.0)
+	s._takeoff()
+	var ang := deg_to_rad(30.0)
+	var vdir := (flat * cos(ang) + side * sin(ang)).normalized()
+	s.pos = mid + Vector3.UP * 0.25
+	s.vel = vdir * 8.0
+	s.body_basis = Basis(Vector3.UP.cross(vdir).normalized(), Vector3.UP, vdir)
+	_check(s._try_rail() and s.on_rail, "Oblique rail entry did not lock")
+	_check(s.rail_speed < clean_speed - 0.4, "Oblique entry did not scrub speed (%.2f vs %.2f)" % [s.rail_speed, clean_speed])
+	_check(absf(s.rail_bal_v) > clean_bal + 0.1, "Oblique entry did not throw balance (%.2f vs %.2f)" % [s.rail_bal_v, clean_bal])
+	_check(s._rail_entry > clean_entry + 0.1, "Oblique entry jolt not stronger (%.2f vs %.2f)" % [s._rail_entry, clean_entry])
+	# Approaching a rail on the snow wakes the anticipation driver.
+	s.controls = true
+	var pre := a - flat * 3.0
+	s.respawn(s.terrain.point(pre.x, pre.z), rail_yaw, 7.0)
+	for i in 30:
+		s.step(DT)
+	_check(s._rail_antic > 0.3, "Approaching a rail did not anticipate (%.2f)" % s._rail_antic)
+	for input in ["in_lx", "in_ly", "in_rx", "in_ry", "in_pop", "in_tuck", "in_brake"]:
+		s.set(input, 0.0)
 	s.controls = true
 
 

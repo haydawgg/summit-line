@@ -52,6 +52,7 @@ const POP_MIN := 1.3
 const POP_MAX := 4.3
 const COYOTE := 0.1
 const RAIL_MAGNET := 0.32
+const RAIL_MAX_ENTRY := 62.0  # degrees off the rail line before it catches an edge
 # Wind-up release timing: hold the spin stick to coil the upper body, let go to
 # fire it. A charge released while still on the snow leaks away; leaving the
 # snow still coiled starts the spin already twisted off line.
@@ -187,6 +188,14 @@ var _head_yaw := 0.0     # head turned beyond the chest, rad
 var _shift := 0.0        # shifty: skis and legs swung relative to the body, rad
 var _load := 0.0         # flip wind-up on the ground (-1 back .. 1 front)
 var _rail_w := 0.0       # balance arms on rails, 0..1
+var _rail_antic := 0.0   # approaching a rail ahead, 0..1
+var _rail_antic_side := 1.0  # +1 rail lies to the right of travel
+var _rail_entry := 0.0   # decaying balance jolt from mounting a rail
+var _rail_entry_side := 1.0
+var _switchup_t := 9.0   # time since a switch-up re-lock
+var _rail_leave_t := 9.0 # time since leaving a rail (pretzel-out)
+var _rail_leave_amp := 0.0
+var _rail_leave_side := 1.0
 var _land_eta := 9.0     # seconds until touchdown, refreshed ten times a second
 var _eta_t := 0.0
 var _pop_power := 0.0
@@ -933,22 +942,44 @@ func _try_rail() -> bool:
 			if fwd.length() > 0.1:
 				yaw = atan2(fwd.x, fwd.z)
 			var spin_on := air_yaw if state == St.AIR else 0.0
-			if state == St.AIR:
-				_close_jump("rail")
+			# Entry angle: both the travel line and the skis should line up with
+			# the rail (regular or switch). Skewed entries scrub speed and throw
+			# the balance; a sideways hit catches an edge and bails.
+			var rs := vel.dot(dir)
+			if absf(rs) < 1.0:
+				rs = 1.0
+			var rdir := dir * signf(rs)
+			var rflat := Vector3(rdir.x, 0.0, rdir.z).normalized()
+			var vh := Vector3(vel.x, 0.0, vel.z)
+			var vang := 0.0
+			if vh.length() > 0.1:
+				vang = acos(clampf(absf(vh.normalized().dot(rflat)), 0.0, 1.0))
+			var rail_yaw := atan2(rflat.x, rflat.z)
+			var dyaw := wrapf(yaw - rail_yaw, -PI, PI)
+			var sang := acos(clampf(absf(cos(dyaw)), 0.0, 1.0))
+			var entry_ang := maxf(vang, sang)
+			if entry_ang > deg_to_rad(RAIL_MAX_ENTRY):
+				crash_reason = "rail entry angle %.0f" % rad_to_deg(entry_ang)
+				_crash()
+				return true
+			var skew := sang / (PI * 0.5)
+			rs *= clampf(1.0 - 0.3 * skew, 0.7, 1.0)
 			var feature := int(r.get("feature", i))
 			var same := not _pending_rail.is_empty() and int(_pending_rail.idx) == feature
+			if state == St.AIR:
+				_close_jump("rail")
 			cancel_pop()
 			grab_name = ""
 			spot = 0.0
 			state = St.RAIL
 			rail_i = i
 			rail_t = t
-			rail_speed = vel.dot(dir)
-			if absf(rail_speed) < 1.0:
-				rail_speed = 1.0
-			_rail_dir = dir * signf(rail_speed)
-			rail_bal = _rng.randf_range(-0.04, 0.04)
-			rail_bal_v = 0.0
+			rail_speed = rs
+			_rail_dir = rdir
+			var lat_dir := rdir.cross(Vector3.UP).normalized()
+			var lat_v := vh.dot(lat_dir)
+			rail_bal = clampf((pos - p).dot(lat_dir) * 0.8 + _rng.randf_range(-0.025, 0.025), -0.18, 0.18)
+			rail_bal_v = clampf(lat_v * 0.075 - signf(wrapf(dyaw, -PI * 0.5, PI * 0.5)) * skew * 0.35, -0.85, 0.85)
 			pos = p
 			vel = dir * rail_speed
 			ang_mom = Vector3.ZERO
@@ -958,9 +989,15 @@ func _try_rail() -> bool:
 			if same:
 				_pending_rail.switchups = int(_pending_rail.switchups) + 1
 				_pending_rail.rel2 = rel
+				_switchup_t = 0.0
 			else:
 				_pending_rail = {"idx": feature, "kind": r.kind, "rel": rel, "rel2": rel, "dist": 0.0,
 					"switchups": 0, "spin_on": rad_to_deg(spin_on)}
+			_rail_entry = clampf(entry_ang / deg_to_rad(45.0), 0.25, 1.2)
+			var side_err := wrapf(dyaw, -PI * 0.5, PI * 0.5)
+			_rail_entry_side = signf(side_err) if absf(side_err) > 0.05 else (signf(lat_v) if absf(lat_v) > 0.1 else 1.0)
+			_rail_antic = 0.0
+			_rail_leave_t = 9.0
 			return true
 	return false
 
@@ -1049,6 +1086,9 @@ func _leave_rail(popped: bool) -> void:
 		yaw_w = -spin_amt * SPIN_OPEN * 0.8
 		if absf(twist) > 0.001:
 			body_basis = Basis(body_basis.y, -twist * HOLD_TWIST) * body_basis
+	_rail_entry = 0.0
+	_rail_leave_t = 0.0
+	_rail_leave_side = signf(yaw_w) if absf(yaw_w) > 0.05 else 1.0
 	var w_body := Vector3(_ry * FLIP_OPEN * 0.6, yaw_w, 0.0)
 	ang_mom = body_basis * (I * w_body)
 	_takeoff_pop = pop_c if popped else -1.0
@@ -1179,6 +1219,14 @@ func respawn(p: Vector3, new_yaw: float, spd: float, switch := false) -> void:
 	_shift = 0.0
 	_load = 0.0
 	_rail_w = 0.0
+	_rail_antic = 0.0
+	_rail_antic_side = 1.0
+	_rail_entry = 0.0
+	_rail_entry_side = 1.0
+	_switchup_t = 9.0
+	_rail_leave_t = 9.0
+	_rail_leave_amp = 0.0
+	_rail_leave_side = 1.0
 	_pop_power = 0.0
 	spot = 0.0
 	spray.emitting = false
@@ -1836,6 +1884,35 @@ func _advance_pose(delta: float) -> void:
 	# Loading a flip on the approach: torso pitches, arms swing.
 	_load = lerpf(_load, _ry if grounded else 0.0, 1.0 - exp(-6.0 * delta))
 	_rail_w = move_toward(_rail_w, 1.0 if on_rail else 0.0, delta * 5.0)
+	# Rail body language: anticipate a rail ahead, absorb the mount, pulse on
+	# switch-ups and unwind in a pretzel-out after leaving the rail.
+	_rail_entry = move_toward(_rail_entry, 0.0, delta * 2.8)
+	_switchup_t += delta
+	_rail_leave_t += delta
+	_rail_leave_amp = 0.0
+	if _rail_leave_t < 0.5:
+		_rail_leave_amp = smoothstep(0.0, 0.06, _rail_leave_t) * (1.0 - smoothstep(0.14, 0.5, _rail_leave_t))
+	var antic_target := 0.0
+	var antic_side := _rail_antic_side
+	if controls and speed > 2.0 and (state == St.GROUND or state == St.AIR):
+		var vh := Vector3(vel.x, 0.0, vel.z)
+		var hdir := vh.normalized() if vh.length() > 0.5 else Vector3(sin(yaw), 0.0, cos(yaw))
+		var best := 1e9
+		for rr in rails:
+			var seg: Vector3 = rr.b - rr.a
+			var tt := clampf((pos - rr.a).dot(seg) / maxf(seg.length_squared(), 0.0001), 0.0, 1.0)
+			var cp: Vector3 = rr.a + seg * tt
+			var to := cp - pos
+			to.y = 0.0
+			var ahead := to.dot(hdir)
+			var side := hdir.x * to.z - hdir.z * to.x
+			if ahead > 0.2 and ahead < 7.0 and absf(side) < 2.6 and ahead < best:
+				best = ahead
+				antic_target = clampf(1.0 - (ahead - 0.6) / 6.0, 0.35, 1.0)
+				antic_side = signf(side) if absf(side) > 0.05 else 1.0
+	_rail_antic = lerpf(_rail_antic, antic_target, 1.0 - exp(-8.0 * delta))
+	if antic_target > 0.0:
+		_rail_antic_side = antic_side
 	_advance_secondary(delta)
 
 	var tw := 0.0
@@ -1843,14 +1920,17 @@ func _advance_pose(delta: float) -> void:
 		St.GROUND:
 			tw = wind * 1.15 + _lead + _counter
 		St.AIR:
-			tw = _lead - _shift * 0.15
+			tw = _lead - _shift * 0.15 - _rail_leave_side * _rail_leave_amp * 0.65
 		St.RAIL:
 			var fwd2 := Vector3(sin(yaw), 0.0, cos(yaw))
 			var dir2 := Vector3(_rail_dir.x, 0.0, _rail_dir.z).normalized()
 			var rel := fwd2.signed_angle_to(dir2, Vector3.UP)
 			if absf(rel) > PI * 0.5:
 				rel = wrapf(rel + PI, -PI, PI)
-			tw = clampf(rel, -1.3, 1.3) * 0.8
+			var su := smoothstep(0.0, 0.05, _switchup_t) * (1.0 - smoothstep(0.16, 0.5, _switchup_t))
+			var side_err := wrapf(rel, -PI * 0.5, PI * 0.5)
+			tw = clampf(rel, -1.3, 1.3) * 0.8 + _rail_entry_side * _rail_entry * 0.45
+			tw += (signf(side_err) if absf(side_err) > 0.05 else 1.0) * su * 0.45
 	twist = lerpf(twist, tw, 1.0 - exp(-10.0 * delta))
 
 	_air_weight = move_toward(_air_weight, 1.0 if airborne else 0.0, delta * 7.5)
@@ -2032,6 +2112,13 @@ func _pose(delta := 1.0 / 60.0) -> void:
 	# Spin coil: the torso is twisted by `twist`; the arms wrap and the knees dip
 	# to show the load before it is released.
 	var coil := clampf(absf(wind) - 0.06, 0.0, 1.0) * (1.0 - air) * (1.0 if grounded else 0.0) * (1.0 - grip)
+	var antic := _rail_antic * (1.0 if not on_rail else 0.0) * (1.0 - grip)
+	var rail_e := clampf(_rail_entry, 0.0, 1.2) * (1.0 if on_rail else 0.0)
+	var rail_w := smoothstep(0.0, 1.0, _rail_w)
+	var su := 0.0
+	if on_rail:
+		su = smoothstep(0.0, 0.05, _switchup_t) * (1.0 - smoothstep(0.16, 0.5, _switchup_t))
+	var leave_a := _rail_leave_amp * (1.0 - grip)
 	var it := _t + _idle_t
 	# Athletic stance when moving: ankles and knees flexed, deeper through
 	# each turn and rising between them. (crouch itself feeds the physics.)
@@ -2104,7 +2191,7 @@ func _pose(delta := 1.0 / 60.0) -> void:
 	var ankle_r := ski_r.transform * Vector3(0, 0.2, -0.02)
 
 	var hip_h := lerpf(0.98, 0.60, minf(c, 1.0)) - maxf(c - 1.0, 0.0) * 0.4 - compression * 0.24
-	hip_h -= _susp * (1.0 - grip) + 0.045 * coil
+	hip_h -= _susp * (1.0 - grip) + 0.045 * coil + 0.045 * antic + 0.05 * minf(rail_e, 1.0) + 0.03 * su
 	if _cheer_t >= 0.0 and _cheer_t < 2.3:
 		var bt := clampf(_cheer_t - 0.25, 0.0, 1.1)
 		hip_h += pow(absf(sin(bt * PI / 0.55)), 0.6) * 0.05 * (1.0 - smoothstep(1.7, 2.3, _cheer_t))
@@ -2126,6 +2213,8 @@ func _pose(delta := 1.0 / 60.0) -> void:
 	var hip := Vector3(-sin(lean + wob * 0.5) * 0.52, hip_h - 0.23 * (1.0 - cos(lean)), hip_back)
 	# Standing: a slow weight shift from foot to foot.
 	hip += Vector3(sin(it * 0.43) * 0.028, -absf(sin(it * 0.43)) * 0.01, 0.0) * still
+	# On a rail: hips drift with the balance wobble.
+	hip += Vector3(rail_bal * 0.2 * rail_w * (1.0 - grip), 0.0, 0.0)
 	# Front grabs fold over the skis. Tail grabs pull the feet up under the
 	# hips and twist the upper body round to reach back, staying upright.
 	var grab_hip := Vector3(0, 0.48, -0.17)
@@ -2139,6 +2228,7 @@ func _pose(delta := 1.0 / 60.0) -> void:
 		grab_pitch = 0.9
 	hip = hip.lerp(grab_hip, grip)
 	var roll := lean * 0.48 * (1.0 - grip) + wob
+	roll += (rail_bal * 0.8 * rail_w + _rail_entry_side * rail_e * 0.3 + _rail_leave_side * leave_a * 0.18) * (1.0 - grip)
 	var side_v := Vector3(1, 0, 0).rotated(Vector3(0, 0, 1), roll)
 	# The pelvis turns halfway with the skis; knees track the feet.
 	var hip_side := Basis(Vector3.UP, _shift * 0.5) * side_v
@@ -2199,6 +2289,31 @@ func _pose(delta := 1.0 / 60.0) -> void:
 		else:
 			hand_r += Vector3(0.14, 0.08, 0.08) * coil
 			hand_l += Vector3(0.10, 0.14, -0.10) * coil
+	# Rail approach: the line-side hand reaches toward the rail, the other arm
+	# opens for balance and the eyes find the line.
+	if antic > 0.0:
+		if _rail_antic_side > 0.0:
+			hand_r += Vector3(-0.05, -0.08, 0.10) * antic
+			hand_l += Vector3(0.10, 0.06, -0.04) * antic
+		else:
+			hand_l += Vector3(0.05, -0.08, 0.10) * antic
+			hand_r += Vector3(-0.10, 0.06, -0.04) * antic
+	# Mounting a rail and switch-ups throw both arms wide to catch balance.
+	if rail_e > 0.0:
+		var re := minf(rail_e, 1.0)
+		hand_l += Vector3(0.14, 0.06, 0.0) * re
+		hand_r += Vector3(-0.14, 0.06, 0.0) * re
+	if su > 0.0:
+		hand_l += Vector3(0.13, 0.10, 0.0) * su
+		hand_r += Vector3(-0.13, 0.10, 0.0) * su
+	# Pretzel out: the arms unwind across the body as the skis come back in line.
+	if leave_a > 0.0:
+		hand_l += Vector3(0.09, 0.05, 0.02) * leave_a
+		hand_r += Vector3(-0.09, 0.05, 0.02) * leave_a
+		if _rail_leave_side > 0.0:
+			hand_r += Vector3(0.18, 0.03, 0.05) * leave_a
+		else:
+			hand_l += Vector3(-0.18, 0.03, 0.05) * leave_a
 	# Butter: arms open wide to balance on the pressed tip or tail.
 	var bw := smoothstep(0.3, 0.8, absf(butter)) * (1.0 if grounded else 0.0)
 	if bw > 0.0:
@@ -2306,10 +2421,11 @@ func _pose(delta := 1.0 / 60.0) -> void:
 	var elbow_l := _two_bone(sh_l, hand_l, UPPER_ARM, FOREARM, Vector3(0.7, -0.4, -0.6))
 	var elbow_r := _two_bone(sh_r, hand_r, UPPER_ARM, FOREARM, Vector3(-0.7, -0.4, -0.6))
 
-	_seg(m.torso, hip + spine * 0.04, chest, side_v, Vector2(1.25, 0.85))
+	_seg(m.torso, hip + spine * 0.04, chest, side_v)
 	_seg(m.pelvis, hip_r + Vector3(0, 0.03, 0), hip_l + Vector3(0, 0.03, 0), Vector3.UP)
 	# Look around while standing; otherwise the head yaw drivers apply.
 	var look := (0.45 * sin(it * 0.31) + 0.2 * sin(it * 0.83 + 1.3)) * still
+	look -= 0.42 * antic * _rail_antic_side
 	var hb := Basis(spine.normalized(), _head_yaw * (1.0 - grip) + look)
 	var face := hb * (tb * Vector3(0, 0, 1))
 	# The eyes stay level: the neck undoes most of the torso's roll.
@@ -2511,6 +2627,134 @@ func _capsule(r: float, len: float) -> CapsuleMesh:
 	return c
 
 
+## Outward-oriented triangle indices for a loft.
+func _tri(verts: PackedVector3Array, a: int, b: int, c: int, ref: Vector3) -> PackedInt32Array:
+	var n := (verts[b] - verts[a]).cross(verts[c] - verts[a])
+	if n.dot(ref) < 0.0:
+		return PackedInt32Array([a, c, b])
+	return PackedInt32Array([a, b, c])
+
+
+## Closed lofted mesh from rings [y, rx, rz] ordered bottom to top. A zero
+## radius makes a shared pole vertex. Cross-sections are superellipses of the
+## given power (2 = ellipse, higher = flatter faces / boxier garment).
+func _loft_mesh(rings: Array, sides := 16, power := 2.0) -> ArrayMesh:
+	var verts := PackedVector3Array()
+	var ring_start := PackedInt32Array()
+	var ring_count := PackedInt32Array()
+	for ring in rings:
+		var y := float(ring[0])
+		var rx := float(ring[1])
+		var rz := float(ring[2])
+		ring_start.append(verts.size())
+		if rx <= 0.00001 or rz <= 0.00001:
+			verts.append(Vector3(0.0, y, 0.0))
+			ring_count.append(1)
+			continue
+		ring_count.append(sides)
+		for i in sides:
+			var th := TAU * float(i) / float(sides)
+			var c := cos(th)
+			var s := sin(th)
+			verts.append(Vector3(
+				rx * signf(c) * pow(absf(c), 2.0 / power),
+				y,
+				rz * signf(s) * pow(absf(s), 2.0 / power)))
+	var faces := PackedInt32Array()
+	var nr := rings.size()
+	for r in nr - 1:
+		var a0 := ring_start[r]
+		var n0 := ring_count[r]
+		var b0 := ring_start[r + 1]
+		var n1 := ring_count[r + 1]
+		if n0 == 1 and n1 == 1:
+			continue
+		if n0 == 1:
+			for i in n1:
+				faces.append_array(_tri(verts, a0, b0 + i, b0 + (i + 1) % n1, Vector3(0.0, -1.0, 0.0)))
+		elif n1 == 1:
+			for i in n0:
+				faces.append_array(_tri(verts, a0 + i, a0 + (i + 1) % n0, b0, Vector3(0.0, 1.0, 0.0)))
+		else:
+			for i in n0:
+				var j := (i + 1) % n0
+				var va := verts[a0 + i]
+				var vc := verts[b0 + i]
+				var ref := Vector3(va.x, 0.0, va.z) + Vector3(vc.x, 0.0, vc.z)
+				if ref.length_squared() < 1e-10:
+					ref = Vector3(0.0, 1.0 if float(rings[r][0]) > 0.0 else -1.0, 0.0)
+				faces.append_array(_tri(verts, a0 + i, a0 + j, b0 + i, ref))
+				faces.append_array(_tri(verts, a0 + j, b0 + j, b0 + i, ref))
+	var normals := PackedVector3Array()
+	normals.resize(verts.size())
+	for i in faces.size() / 3:
+		var ia := faces[i * 3]
+		var ib := faces[i * 3 + 1]
+		var ic := faces[i * 3 + 2]
+		var n := (verts[ib] - verts[ia]).cross(verts[ic] - verts[ia])
+		normals[ia] += n
+		normals[ib] += n
+		normals[ic] += n
+	for i in normals.size():
+		var n := normals[i]
+		normals[i] = n.normalized() if n.length_squared() > 1e-12 else Vector3.UP
+	# Godot front faces use clockwise winding, opposite of our outward cross
+	# product; flip each triangle for drawing while keeping outward normals.
+	var draw_faces := PackedInt32Array()
+	draw_faces.resize(faces.size())
+	for i in faces.size() / 3:
+		draw_faces[i * 3] = faces[i * 3]
+		draw_faces[i * 3 + 1] = faces[i * 3 + 2]
+		draw_faces[i * 3 + 2] = faces[i * 3 + 1]
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_INDEX] = draw_faces
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
+
+
+## Tapered capsule along Y, centred on the origin: radius r0 at the bottom
+## joint, r1 at the top, with rounded caps overlapping the joints.
+func _limb_mesh(r0: float, r1: float, length: float, sides := 14, cap := 4) -> ArrayMesh:
+	var rings := []
+	rings.append([-length * 0.5 - r0, 0.0, 0.0])
+	for k in range(1, cap + 1):
+		var a := float(k) / float(cap) * PI * 0.5
+		var r := r0 * sin(a)
+		rings.append([-length * 0.5 - r0 * cos(a), r, r])
+	for t in [0.25, 0.5, 0.75]:
+		var r := lerpf(r0, r1, t)
+		rings.append([-length * 0.5 + length * t, r, r])
+	for k in range(1, cap + 1):
+		var a := float(k) / float(cap) * PI * 0.5
+		var r := r1 * cos(a)
+		rings.append([length * 0.5 + r1 * sin(a), r, r])
+	return _loft_mesh(rings, sides, 2.0)
+
+
+## Lofted technical jacket: flared hem, tapered waist, broad shoulders and a
+## raised collar, with a slightly flattened front/back so the bib sits flush.
+func _jacket_mesh() -> ArrayMesh:
+	var rings := [
+		[-0.392, 0.0, 0.0],
+		[-0.385, 0.178, 0.124],
+		[-0.352, 0.206, 0.143],
+		[-0.25, 0.192, 0.133],
+		[-0.12, 0.181, 0.126],
+		[0.02, 0.196, 0.136],
+		[0.15, 0.222, 0.146],
+		[0.245, 0.233, 0.140],
+		[0.31, 0.160, 0.118],
+		[0.358, 0.104, 0.096],
+		[0.378, 0.098, 0.092],
+		[0.392, 0.0, 0.0],
+	]
+	return _loft_mesh(rings, 22, 2.6)
+
+
 func _build_model() -> void:
 	pivot = Node3D.new()
 	add_child(pivot)
@@ -2565,10 +2809,10 @@ func _build_model() -> void:
 		else:
 			ski_r = ski
 			boot_r = bootn
-		_part("shin_" + side, _capsule(0.068, SHIN), pants, body)
-		_part("thigh_" + side, _capsule(0.085, THIGH), pants, body)
-		_part("uarm_" + side, _capsule(0.06, UPPER_ARM), jacket, body)
-		_part("farm_" + side, _capsule(0.052, FOREARM), jacket_dark, body)
+		_part("shin_" + side, _limb_mesh(0.060, 0.076, SHIN), pants, body)
+		_part("thigh_" + side, _limb_mesh(0.076, 0.094, THIGH), pants, body)
+		_part("uarm_" + side, _limb_mesh(0.066, 0.055, UPPER_ARM), jacket, body)
+		_part("farm_" + side, _limb_mesh(0.056, 0.045, FOREARM), jacket_dark, body)
 		var hs := SphereMesh.new()
 		hs.radius = 0.055
 		hs.height = 0.11
@@ -2585,8 +2829,8 @@ func _build_model() -> void:
 		basket.height = 0.012
 		_part("basket_" + side, basket, ski_black, body)
 
-	_part("torso", _capsule(0.155, 0.44), jacket, body)
-	_part("pelvis", _capsule(0.13, 0.16), pants, body)
+	_part("torso", _jacket_mesh(), jacket, body)
+	_part("pelvis", _capsule(0.09, 0.16), pants, body)
 	var head := SphereMesh.new()
 	head.radius = 0.1
 	head.height = 0.2
@@ -2611,7 +2855,7 @@ func _build_model() -> void:
 		var bmi := MeshInstance3D.new()
 		bmi.mesh = bib
 		bmi.material_override = bib_m
-		bmi.position = Vector3(0, 0.02, 0.172 * zf)
+		bmi.position = Vector3(0, 0.015, 0.146 * zf)
 		torso.add_child(bmi)
 		var num := Label3D.new()
 		num.text = "27"
