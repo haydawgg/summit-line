@@ -81,14 +81,21 @@ void fragment() {
 	float fine_fade = 1.0 - smoothstep(12.0, 70.0, dist);
 	vec2 pert = nm.xy * mix(0.45, 0.12, piste) + nf.xy * 0.22 * fine_fade;
 
+	// The fall line runs along Z. Only steep cross-slope cuts should read
+	// as banks, not the pitch of the takeoff or the landing itself. Use
+	// the mesh normal before adding grain, so the boundary stays still.
+	float bank = piste * smoothstep(0.11, 0.30, abs(gn.x))
+			* (1.0 - smoothstep(80.0, 160.0, dist));
+	float groomed = piste - bank;
+
 	// groomed corduroy, in 4.4 m groomer passes
 	float cph = lat.x / 0.24;
 	float cfw = fwidth(cph);
-	float cord_fade = piste * (1.0 - smoothstep(0.12, 0.4, cfw)) * (1.0 - smoothstep(10.0, 45.0, dist));
+	float cord_fade = groomed * (1.0 - smoothstep(0.12, 0.4, cfw)) * (1.0 - smoothstep(10.0, 45.0, dist));
 	pert.x += sin(cph * 6.2831853) * 0.075 * cord_fade;
 	float pass_pos = fract(lat.x / 4.4 + 0.27);
 	float seam = 1.0 - smoothstep(0.0, 0.025, abs(pass_pos - 0.5));
-	pert.x += seam * 0.10 * piste * fine_fade * sign(pass_pos - 0.5);
+	pert.x += seam * 0.10 * groomed * fine_fade * sign(pass_pos - 0.5);
 
 	// ---- mountain faces
 	// Gentle ground (normal.y above 0.92) can never expose rock or scour,
@@ -141,6 +148,8 @@ void fragment() {
 	}
 
 	vec3 snow_c = snow_color * (0.95 + 0.06 * big);
+	// Dense blue snow on cut faces separates the groomed line from its shoulders.
+	snow_c *= mix(vec3(1.0), vec3(0.48, 0.71, 0.94), bank);
 	// wind-polished tone variation off piste
 	snow_c *= mix(1.0, 0.93 + 0.09 * med, 1.0 - piste);
 	snow_c = mix(snow_c, snow_c * vec3(0.9, 0.92, 0.95), scour * 0.6);
