@@ -1,0 +1,869 @@
+extends Node3D
+## Summit Line — world setup, modes (giant slalom / freestyle park), twin-stick
+## input, trick scoring, HUD, audio, and an automation mode for screenshots.
+
+enum State { TITLE, COUNTDOWN, RACE, FINISHED }
+enum Mode { RACE, PARK }
+
+const START_Z := -12.0
+const MISS_PENALTY := 2.0
+const SUBSTEP := 1.0 / 240.0
+const SAVE_PATH := "user://summit_line.cfg"
+const COMBO_WINDOW := 2.6
+const SPAWN_SPEEDS := [0.0, 4.0, 8.0, 12.0, 16.0]
+const ASSIST_NAMES := ["PRO", "NORMAL", "EASY"]
+
+var terrain: Terrain
+var skier: Skier
+var cam: ChaseCam
+var trails: SkiTrails
+var course: Course
+var hud: Hud
+var sfx: Sfx
+var sun: DirectionalLight3D
+var env: Environment
+var world: Node3D
+var noise_tex: NoiseTexture2D
+var snow_mat: ShaderMaterial
+var tree_mat: ShaderMaterial
+var trail_mat: ShaderMaterial
+
+var mode := Mode.PARK
+var state := State.TITLE
+var paused := false
+var race_time := 0.0
+var penalty := 0.0
+var bonus := 0.0
+var next_gate := 0
+var gates_passed := 0
+var gates_missed := 0
+var count_t := 0.0
+var count_n := 0
+var respawn_t := -1.0
+var orbit_t := -1.0
+var best_time := -1.0
+var best_score := 0
+var checkpoint_z := START_Z
+var top_speed := 0.0
+
+# freestyle scoring
+var score := 0
+var combo_pts := 0
+var combo_n := 0
+var combo_t := 0.0
+var best_trick := ""
+var best_trick_pts := 0
+var has_marker := false
+var marker_pos := Vector3.ZERO
+var marker_yaw := 0.0
+var spawn_i := 2
+var spawn_switch := false
+var assist := 1
+var _switching := false
+
+# automation (screenshots / tests)
+var autopilot := false
+var auto_lane := 0.0
+var auto_speed := 13.0
+var auto_trick := {}
+var shots: Array = []
+var shot_prefix := "user://shot"
+var shot_idx := 0
+var quit_at := -1.0
+var start_z_override := -99999.0
+var fps_log := false
+var game_t := 0.0
+var _fps_t := 0.0
+var _taking_shot := false
+var _orbit_override := -999.0
+var _debug_rails := false
+var _camview: Array = []
+
+
+func _ready() -> void:
+	_parse_args()
+	_setup_input()
+	noise_tex = _noise_tex(0.012, 5, 512, false, 3)
+	_setup_environment()
+	snow_mat = ShaderMaterial.new()
+	snow_mat.shader = load("res://shaders/snow.gdshader")
+	snow_mat.set_shader_parameter("noise_tex", noise_tex)
+	snow_mat.set_shader_parameter("normal_fine", _noise_tex(0.05, 3, 512, true, 8))
+	snow_mat.set_shader_parameter("normal_mid", _noise_tex(0.01, 4, 512, true, 9))
+	snow_mat.set_shader_parameter("course_len", Terrain.COURSE_LEN)
+	tree_mat = ShaderMaterial.new()
+	tree_mat.shader = load("res://shaders/tree.gdshader")
+	tree_mat.set_shader_parameter("noise_tex", noise_tex)
+	trail_mat = ShaderMaterial.new()
+	trail_mat.shader = load("res://shaders/trail.gdshader")
+	trail_mat.set_shader_parameter("noise_tex", noise_tex)
+
+	skier = Skier.new()
+	add_child(skier)
+	skier.crashed.connect(_on_crash)
+	skier.rag_impact.connect(_on_rag_impact)
+	skier.trick_done.connect(_on_trick)
+	skier.fence_hit.connect(_on_fence)
+	skier.took_off.connect(func():
+		if autopilot:
+			var v := skier.vel
+			print("TAKEOFF t=%.2f z=%.1f v=%.1f angle=%.1f deg" % [game_t, skier.pos.z, v.length(), rad_to_deg(atan2(v.y, Vector2(v.x, v.z).length()))]))
+	skier.assist = assist
+	skier.debug_rails = _debug_rails
+	cam = ChaseCam.new()
+	cam.target = skier
+	add_child(cam)
+	cam.current = true
+	hud = Hud.new()
+	add_child(hud)
+	hud.set_assist(ASSIST_NAMES[assist])
+	sfx = Sfx.new()
+	add_child(sfx)
+
+	_build_world(mode)
+	_load_best()
+	_reset_run()
+	_enter_title()
+	if autopilot:
+		_start_countdown()
+		count_t = 0.0
+		count_n = 0
+	if start_z_override > -9999.0:
+		var z := start_z_override
+		skier.respawn(terrain.course_point(z, auto_lane), atan2(terrain.center_slope(z), 1.0), auto_speed)
+		checkpoint_z = z
+		while next_gate < course.gates.size() and course.gates[next_gate].z < z:
+			next_gate += 1
+		cam.snap()
+
+
+# ------------------------------------------------------------------ setup --
+
+func _parse_args() -> void:
+	for a in OS.get_cmdline_user_args():
+		var kv: PackedStringArray = a.trim_prefix("--").split("=", true, 1)
+		var key := kv[0]
+		var val := kv[1] if kv.size() > 1 else ""
+		match key:
+			"autoplay":
+				autopilot = true
+			"race":
+				mode = Mode.RACE
+			"park":
+				mode = Mode.PARK
+			"lane":
+				auto_lane = float(val)
+			"vtarget":
+				auto_speed = float(val)
+			"trick":
+				# e.g. spin=0.8,spinto=360,tuck=1,grab=r,pop=1
+				for part in val.split(","):
+					var p := part.split("=")
+					if p.size() == 2:
+						auto_trick[p[0]] = p[1]
+			"assist":
+				assist = int(val)
+			"shots":
+				for s in val.split(","):
+					shots.append(float(s))
+			"out":
+				shot_prefix = val
+			"quit":
+				quit_at = float(val)
+			"startz":
+				start_z_override = float(val)
+			"orbit":
+				_orbit_override = float(val)
+			"fpslog":
+				fps_log = true
+			"camview":
+				var f := val.split(",")
+				_camview = [Vector3(float(f[0]), float(f[1]), float(f[2])), Vector3(float(f[3]), float(f[4]), float(f[5]))]
+			"debugrails":
+				_debug_rails = true
+
+
+func _setup_input() -> void:
+	_action("lower_left", [KEY_A], [], [[JOY_AXIS_LEFT_X, -1.0]])
+	_action("lower_right", [KEY_D], [], [[JOY_AXIS_LEFT_X, 1.0]])
+	_action("lower_fwd", [KEY_W], [], [[JOY_AXIS_LEFT_Y, -1.0]])
+	_action("lower_back", [KEY_S], [], [[JOY_AXIS_LEFT_Y, 1.0]])
+	_action("upper_left", [KEY_LEFT], [], [[JOY_AXIS_RIGHT_X, -1.0]])
+	_action("upper_right", [KEY_RIGHT], [], [[JOY_AXIS_RIGHT_X, 1.0]])
+	_action("upper_fwd", [KEY_UP], [], [[JOY_AXIS_RIGHT_Y, -1.0]])
+	_action("upper_back", [KEY_DOWN], [], [[JOY_AXIS_RIGHT_Y, 1.0]])
+	_action("pop", [KEY_SPACE, KEY_CTRL], [JOY_BUTTON_A], [[JOY_AXIS_TRIGGER_LEFT, 1.0]])
+	_action("tuck", [KEY_SHIFT], [], [[JOY_AXIS_TRIGGER_RIGHT, 1.0]])
+	_action("grab_l", [KEY_Q], [JOY_BUTTON_LEFT_SHOULDER], [])
+	_action("grab_r", [KEY_E], [JOY_BUTTON_RIGHT_SHOULDER], [])
+	_action("brake", [KEY_X], [JOY_BUTTON_B], [])
+	_action("respawn", [KEY_R], [JOY_BUTTON_Y], [])
+	_action("marker", [KEY_T], [JOY_BUTTON_X], [])
+	_action("spawn_slower", [KEY_BRACKETLEFT], [JOY_BUTTON_DPAD_LEFT], [])
+	_action("spawn_faster", [KEY_BRACKETRIGHT], [JOY_BUTTON_DPAD_RIGHT], [])
+	_action("stance", [KEY_Z], [JOY_BUTTON_DPAD_DOWN], [])
+	_action("assist", [KEY_F4], [JOY_BUTTON_DPAD_UP], [])
+	_action("overlay", [KEY_F1], [], [])
+	_action("restart", [KEY_BACKSPACE], [JOY_BUTTON_BACK], [])
+	_action("start", [KEY_SPACE, KEY_ENTER], [JOY_BUTTON_A, JOY_BUTTON_START], [])
+	_action("mode_switch", [KEY_LEFT, KEY_RIGHT, KEY_TAB], [JOY_BUTTON_DPAD_LEFT, JOY_BUTTON_DPAD_RIGHT, JOY_BUTTON_LEFT_SHOULDER, JOY_BUTTON_RIGHT_SHOULDER], [])
+	_action("pause", [KEY_ESCAPE], [JOY_BUTTON_START], [])
+	_action("quit", [KEY_Q], [], [])
+
+
+func _action(name: String, keys: Array, buttons: Array, axes: Array) -> void:
+	if not InputMap.has_action(name):
+		InputMap.add_action(name, 0.15)
+	for k in keys:
+		var e := InputEventKey.new()
+		e.physical_keycode = k
+		InputMap.action_add_event(name, e)
+	for b in buttons:
+		var e := InputEventJoypadButton.new()
+		e.button_index = b
+		InputMap.action_add_event(name, e)
+	for ax in axes:
+		var e := InputEventJoypadMotion.new()
+		e.axis = ax[0]
+		e.axis_value = ax[1]
+		InputMap.action_add_event(name, e)
+
+
+func _noise_tex(freq: float, octaves: int, size: int, as_normal: bool, seed_v: int) -> NoiseTexture2D:
+	var n := FastNoiseLite.new()
+	n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	n.frequency = freq
+	n.fractal_octaves = octaves
+	n.seed = seed_v
+	var t := NoiseTexture2D.new()
+	t.width = size
+	t.height = size
+	t.seamless = true
+	t.noise = n
+	t.as_normal_map = as_normal
+	t.bump_strength = 6.0
+	t.generate_mipmaps = true
+	return t
+
+
+func _setup_environment() -> void:
+	env = Environment.new()
+	env.background_mode = Environment.BG_SKY
+	var sky := Sky.new()
+	var sky_mat := ShaderMaterial.new()
+	sky_mat.shader = load("res://shaders/sky.gdshader")
+	sky_mat.set_shader_parameter("cloud_tex", _noise_tex(0.006, 6, 1024, false, 21))
+	sky.sky_material = sky_mat
+	sky.radiance_size = Sky.RADIANCE_SIZE_256
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_energy = 1.0
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.tonemap_mode = Environment.TONE_MAPPER_AGX
+	env.tonemap_exposure = 1.0
+	env.ssao_enabled = true
+	env.ssao_radius = 1.4
+	env.ssao_intensity = 1.8
+	env.ssao_power = 1.4
+	env.glow_enabled = true
+	env.glow_intensity = 0.6
+	env.glow_bloom = 0.04
+	env.glow_hdr_threshold = 1.2
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
+	env.fog_enabled = true
+	env.fog_light_color = Color(0.66, 0.75, 0.88)
+	env.fog_density = 0.00032
+	env.fog_sun_scatter = 0.25
+	env.fog_aerial_perspective = 0.7
+	env.fog_sky_affect = 0.0
+	env.adjustment_enabled = true
+	env.adjustment_saturation = 1.1
+	env.adjustment_contrast = 1.04
+	var we := WorldEnvironment.new()
+	we.environment = env
+	add_child(we)
+
+	sun = DirectionalLight3D.new()
+	sun.light_color = Color(1.0, 0.95, 0.87)
+	sun.light_energy = 1.45
+	sun.shadow_enabled = true
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.directional_shadow_max_distance = 360.0
+	sun.directional_shadow_split_1 = 0.03
+	sun.directional_shadow_split_2 = 0.10
+	sun.directional_shadow_split_3 = 0.32
+	sun.directional_shadow_blend_splits = true
+	sun.shadow_bias = 0.03
+	sun.shadow_normal_bias = 1.2
+	sun.shadow_blur = 1.2
+	sun.light_angular_distance = 0.6
+	sun.rotation_degrees = Vector3(-30.0, 132.0, 0.0)
+	add_child(sun)
+
+
+func _build_world(m: int) -> void:
+	if world:
+		world.queue_free()
+	world = Node3D.new()
+	world.name = "World"
+	add_child(world)
+	var t0 := Time.get_ticks_msec()
+	terrain = Terrain.new(m == Mode.PARK)
+	terrain.build_terrain(world, snow_mat)
+	var peaks := snow_mat.duplicate() as ShaderMaterial
+	peaks.set_shader_parameter("sparkle", 0.0)
+	terrain.build_ring(world, peaks)
+	var forest := Forest.new()
+	world.add_child(forest)
+	forest.build(terrain, tree_mat)
+	course = Course.new()
+	world.add_child(course)
+	course.build(terrain)
+	trails = SkiTrails.new()
+	trails.material = trail_mat
+	world.add_child(trails)
+	skier.terrain = terrain
+	skier.rails = terrain.rails
+	cam.terrain = terrain
+	cam.park = m == Mode.PARK
+	print("world (%s) built in %d ms" % ["park" if m == Mode.PARK else "race", Time.get_ticks_msec() - t0])
+
+
+# ------------------------------------------------------------ game flow --
+
+func _reset_run() -> void:
+	race_time = 0.0
+	penalty = 0.0
+	bonus = 0.0
+	next_gate = 0
+	gates_passed = 0
+	gates_missed = 0
+	respawn_t = -1.0
+	orbit_t = -1.0
+	top_speed = 0.0
+	score = 0
+	combo_pts = 0
+	combo_n = 0
+	combo_t = 0.0
+	best_trick = ""
+	best_trick_pts = 0
+	has_marker = false
+	checkpoint_z = START_Z
+	skier.controls = false
+	skier.respawn(terrain.course_point(START_Z, 0.0), 0.0, 0.0)
+	skier.update_visual(1.0)
+	trails.clear_all()
+	hud.hide_finish()
+	hud.combo(0, 0)
+	hud.set_mode(mode == Mode.PARK)
+
+
+func _enter_title() -> void:
+	state = State.TITLE
+	hud.show_title(true, mode == Mode.PARK)
+	cam.mode = ChaseCam.Mode.ORBIT
+	cam.frame_offset = -1.9 if _orbit_override < -100.0 else 0.0
+	cam.orbit_angle = 2.2 if _orbit_override < -100.0 else _orbit_override
+	cam.orbit_dist = 6.5 if _orbit_override < -100.0 else 3.2
+	cam.global_position = skier.pos + Vector3(sin(cam.orbit_angle), 0.3, cos(cam.orbit_angle)) * cam.orbit_dist
+
+
+func _switch_mode() -> void:
+	if _switching:
+		return
+	_switching = true
+	mode = Mode.PARK if mode == Mode.RACE else Mode.RACE
+	hud.show_title(true, mode == Mode.PARK)
+	hud.loading(true)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_build_world(mode)
+	_reset_run()
+	_enter_title()
+	hud.loading(false)
+	_switching = false
+
+
+func _start_countdown() -> void:
+	state = State.COUNTDOWN
+	hud.show_title(false, mode == Mode.PARK)
+	cam.mode = ChaseCam.Mode.CHASE
+	cam.frame_offset = 0.0
+	cam.snap()
+	count_t = 0.6
+	count_n = 3
+
+
+func _go() -> void:
+	state = State.RACE
+	skier.controls = true
+	var f := Vector3(sin(skier.yaw), 0, cos(skier.yaw))
+	skier.vel = f * (3.5 if mode == Mode.RACE else float(SPAWN_SPEEDS[spawn_i]) + 2.0)
+	hud.countdown("GO" if mode == Mode.RACE else "DROP IN")
+	sfx.play("go", -4.0)
+
+
+func _finish() -> void:
+	state = State.FINISHED
+	skier.controls = false
+	skier.auto_brake = true
+	if mode == Mode.RACE:
+		var final_t := race_time + penalty - bonus
+		var record := best_time < 0.0 or final_t < best_time
+		var prev_best := best_time
+		if record:
+			best_time = final_t
+			if not autopilot:
+				_save_best()
+		hud.show_finish(race_time, penalty, bonus, final_t, prev_best, record, gates_passed, course.gates.size(), top_speed)
+	else:
+		_bank_combo()
+		var record := score > best_score
+		var prev := best_score
+		if record:
+			best_score = score
+			if not autopilot:
+				_save_best()
+		hud.show_park_finish(score, prev, record, best_trick, best_trick_pts)
+	sfx.play("finish", -3.0)
+	hud.flash(0.25)
+	orbit_t = 2.0
+
+
+func _respawn() -> void:
+	respawn_t = -1.0
+	var spd := float(SPAWN_SPEEDS[spawn_i])
+	if mode == Mode.PARK and has_marker:
+		skier.respawn(marker_pos, marker_yaw, spd, spawn_switch)
+	else:
+		var z := checkpoint_z + 2.0
+		if mode == Mode.RACE:
+			spd = 9.0 if state == State.RACE else 0.0
+		skier.respawn(terrain.course_point(z, 0.0), atan2(terrain.center_slope(z), 1.0), spd, spawn_switch and mode == Mode.PARK)
+	skier.controls = state == State.RACE
+	trails.break_tracks()
+	cam.snap()
+
+
+func _set_marker() -> void:
+	if not skier.grounded:
+		return
+	has_marker = true
+	marker_pos = skier.pos
+	var v := Vector3(skier.vel.x, 0, skier.vel.z)
+	marker_yaw = atan2(v.x, v.z) if v.length() > 1.0 else atan2(terrain.center_slope(skier.pos.z), 1.0)
+	hud.message("MARKER SET", Color(0.6, 0.85, 1.0), 1.0)
+
+
+func _bank_combo() -> void:
+	if combo_n == 0:
+		return
+	var total := combo_pts * combo_n
+	score += total
+	if combo_n > 1:
+		hud.message("COMBO ×%d   +%s" % [combo_n, Hud.fmt_int(total)], Color(1.0, 0.85, 0.3), 1.6)
+		sfx.play("bonus", -4.0, 0.9)
+	combo_pts = 0
+	combo_n = 0
+	combo_t = 0.0
+
+
+func _on_crash() -> void:
+	respawn_t = -1.0
+	if combo_n > 0:
+		hud.message("BAILED — COMBO LOST", Color(1.0, 0.5, 0.45), 1.8)
+	else:
+		hud.message("BAILED", Color(1.0, 0.5, 0.45), 1.8)
+	combo_pts = 0
+	combo_n = 0
+	combo_t = 0.0
+	hud.combo(0, 0)
+	sfx.play("crash", 0.0)
+	cam.add_trauma(0.8)
+	if autopilot:
+		print("CRASH z=%.1f speed=%.1f  %s" % [skier.pos.z, skier.speed * 3.6, skier.crash_reason])
+
+
+var _rag_stat := Vector2.ZERO
+
+
+func _on_rag_impact(at: Vector3, strength: float) -> void:
+	if autopilot:
+		print("   impact %.1f m/s at t=%.2f" % [strength, skier.rag_t])
+	var cam_d := cam.global_position.distance_to(at)
+	sfx.play("land", linear_to_db(clampf(strength / 9.0, 0.12, 0.9)) - cam_d * 0.15, randf_range(0.75, 0.95))
+	cam.add_trauma(clampf((strength - 3.0) / 25.0, 0.0, 0.3))
+
+
+func _on_trick(info: Dictionary) -> void:
+	var impact: float = info.get("impact", 3.0)
+	if info.kind == "air":
+		sfx.play("land", linear_to_db(clampf(impact / 8.0, 0.15, 1.0)), randf_range(0.9, 1.1))
+		cam.add_trauma(clampf(impact / 14.0, 0.0, 0.6))
+	var res := Tricks.describe(info)
+	if autopilot:
+		print("TRICK '%s' %d pts air=%.2f spin=%.0f flip=%.2f tilt=%.0f impact=%.1f clean=%s" % [res.name, res.points,
+			float(info.get("air", 0.0)), float(info.get("spin", 0.0)), float(info.get("flip", 0.0)),
+			float(info.get("max_tilt", 0.0)), impact, res.clean])
+		if info.has("land_tilt"):
+			print("      land tilt=%.0f yaw=%.0f nose%s" % [info.land_tilt, info.land_yaw, "DOWN(over-rotated)" if info.pitch_sign < 0 else "UP(under-rotated)"])
+	if String(res.name) == "" or state != State.RACE:
+		return
+	if mode == Mode.PARK:
+		combo_pts += int(res.points)
+		combo_n += 1
+		combo_t = COMBO_WINDOW
+		hud.trick_popup(res.name, int(res.points), bool(res.clean))
+		hud.combo(combo_pts, combo_n)
+		sfx.play("bonus", -8.0, 1.0 + combo_n * 0.06)
+		if int(res.points) > best_trick_pts:
+			best_trick_pts = int(res.points)
+			best_trick = res.name
+	elif res.clean:
+		var b := int(res.spin) / 360.0 + int(res.flips) * 1.0
+		if b > 0.0:
+			bonus += b
+			hud.message("%s   −%.1f s" % [res.name, b], Color(1.0, 0.85, 0.3), 2.0)
+			sfx.play("bonus", -6.0)
+		else:
+			hud.trick_popup(res.name, 0, true)
+
+
+func _on_fence(strength: float) -> void:
+	cam.add_trauma(clampf(strength / 12.0, 0.1, 0.6))
+	sfx.play("land", linear_to_db(clampf(strength / 10.0, 0.1, 0.8)), 1.4)
+
+
+# ------------------------------------------------------------- per frame --
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_F11:
+		var fs := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if fs else DisplayServer.WINDOW_MODE_FULLSCREEN)
+		return
+	if event.is_action_pressed("overlay"):
+		hud.toggle_overlay()
+		return
+	if event.is_action_pressed("assist"):
+		assist = (assist + 2) % 3
+		skier.assist = assist
+		hud.set_assist(ASSIST_NAMES[assist])
+		hud.message("LANDING ASSIST: " + ASSIST_NAMES[assist], Color(0.6, 0.85, 1.0), 1.2)
+		return
+	if state == State.TITLE:
+		if _switching:
+			return
+		if event.is_action_pressed("pause") and not (event is InputEventJoypadButton):
+			get_tree().quit()
+		elif event.is_action_pressed("mode_switch"):
+			_switch_mode()
+		elif event.is_action_pressed("start"):
+			_start_countdown()
+		return
+	if event.is_action_pressed("pause"):
+		paused = not paused
+		hud.show_pause(paused)
+	elif event.is_action_pressed("quit") and paused:
+		get_tree().quit()
+	elif event.is_action_pressed("restart"):
+		paused = false
+		hud.show_pause(false)
+		_reset_run()
+		_enter_title()
+	elif event.is_action_pressed("respawn") and state == State.RACE:
+		_respawn()
+	elif event.is_action_pressed("marker") and mode == Mode.PARK:
+		_set_marker()
+	elif event.is_action_pressed("spawn_faster"):
+		spawn_i = mini(spawn_i + 1, SPAWN_SPEEDS.size() - 1)
+		hud.message("SPAWN SPEED %d km/h" % int(float(SPAWN_SPEEDS[spawn_i]) * 3.6), Color(0.6, 0.85, 1.0), 1.0)
+	elif event.is_action_pressed("spawn_slower"):
+		spawn_i = maxi(spawn_i - 1, 0)
+		hud.message("SPAWN SPEED %d km/h" % int(float(SPAWN_SPEEDS[spawn_i]) * 3.6), Color(0.6, 0.85, 1.0), 1.0)
+	elif event.is_action_pressed("stance"):
+		spawn_switch = not spawn_switch
+		hud.message("SPAWN " + ("SWITCH" if spawn_switch else "REGULAR"), Color(0.6, 0.85, 1.0), 1.0)
+	elif event.is_action_pressed("start") and state == State.FINISHED and orbit_t < 1.5:
+		_reset_run()
+		_start_countdown()
+
+
+func _process(delta: float) -> void:
+	game_t += delta
+	if paused:
+		return
+	delta = minf(delta, 0.05)
+	_read_controls()
+
+	match state:
+		State.COUNTDOWN:
+			count_t -= delta
+			if count_t <= 0.0:
+				if count_n > 0:
+					hud.countdown(str(count_n))
+					sfx.play("beep", -6.0)
+					count_n -= 1
+					count_t = 0.75
+				else:
+					_go()
+		State.RACE:
+			race_time += delta
+		State.FINISHED:
+			if orbit_t > 0.0:
+				orbit_t -= delta
+				if orbit_t <= 0.0:
+					cam.mode = ChaseCam.Mode.ORBIT
+					cam.orbit_angle = atan2(cam.global_position.x - skier.pos.x, cam.global_position.z - skier.pos.z)
+					cam.orbit_dist = 7.0
+
+	if state == State.RACE or state == State.FINISHED:
+		var steps := clampi(ceili(delta / SUBSTEP), 1, 16)
+		var dt := delta / steps
+		for i in steps:
+			skier.step(dt)
+	_race_logic(delta)
+	skier.update_visual(delta)
+	_update_trails()
+	if not _camview.is_empty():
+		cam.mode = ChaseCam.Mode.FIXED
+		var a: Vector3 = _camview[0]
+		var b: Vector3 = _camview[1]
+		cam.fixed_from = terrain.course_point(a.z, a.x) + Vector3.UP * a.y
+		cam.fixed_to = terrain.course_point(b.z, b.x) + Vector3.UP * b.y
+		hud.show_title(false, true)
+	cam.update_cam(delta)
+
+	if mode == Mode.PARK and combo_t > 0.0 and skier.grounded:
+		combo_t -= delta
+		if combo_t <= 0.0:
+			_bank_combo()
+			hud.combo(0, 0)
+	var end_z := Terrain.PARK_END if mode == Mode.PARK else Terrain.COURSE_LEN
+	hud.update_race(race_time, penalty, bonus, skier.speed * 3.6, gates_passed, gates_missed,
+			course.gates.size(), clampf(skier.pos.z / end_z, 0.0, 1.0), delta)
+	hud.update_park(score, combo_t / COMBO_WINDOW, float(SPAWN_SPEEDS[spawn_i]) * 3.6, has_marker, spawn_switch)
+	hud.update_overlay(skier)
+	sfx.update(skier.speed, skier.grounded, skier.skid, skier.lat_acc, skier.is_crashed)
+	_automation()
+
+
+func _read_controls() -> void:
+	if autopilot:
+		_autopilot()
+		return
+	skier.in_lx = Input.get_axis("lower_left", "lower_right")
+	skier.in_ly = Input.get_axis("lower_back", "lower_fwd")
+	skier.in_rx = Input.get_axis("upper_left", "upper_right")
+	skier.in_ry = Input.get_axis("upper_back", "upper_fwd")
+	skier.in_pop = Input.get_action_strength("pop")
+	skier.in_tuck = Input.get_action_strength("tuck")
+	skier.in_brake = Input.get_action_strength("brake")
+	skier.in_grab_l = Input.is_action_pressed("grab_l")
+	skier.in_grab_r = Input.is_action_pressed("grab_r")
+
+
+func _race_logic(delta: float) -> void:
+	if state == State.RACE:
+		top_speed = maxf(top_speed, skier.speed * 3.6)
+	if state == State.RACE and not skier.is_crashed:
+		var z := skier.pos.z
+		if mode == Mode.RACE:
+			while next_gate < course.gates.size() and z >= float(course.gates[next_gate].z):
+				var g: Dictionary = course.gates[next_gate]
+				var d := skier.pos.x - terrain.center_x(g.z)
+				if absf(d - float(g.d)) <= Course.GATE_HALF + 0.35:
+					gates_passed += 1
+					sfx.play("gate", -2.0, randf_range(0.9, 1.15))
+				else:
+					gates_missed += 1
+					penalty += MISS_PENALTY
+					hud.message("MISSED GATE   +%.1f s" % MISS_PENALTY, Color(1.0, 0.45, 0.4), 1.5)
+					sfx.play("miss", -6.0)
+				checkpoint_z = g.z
+				next_gate += 1
+			if z >= Terrain.COURSE_LEN:
+				_finish()
+		else:
+			if skier.grounded and z > checkpoint_z + 80.0:
+				checkpoint_z = z - 30.0
+			if z >= Terrain.PARK_END:
+				_finish()
+	if respawn_t > 0.0:
+		respawn_t -= delta
+		if respawn_t <= 0.0:
+			_respawn()
+	if skier.is_crashed and autopilot:
+		var dbg := skier.rag_debug()
+		if dbg.x > _rag_stat.x:
+			print("   new worst bone err %.3f link %s" % [dbg.x, skier.rag_worst_link])
+		_rag_stat = Vector2(maxf(_rag_stat.x, dbg.x), maxf(_rag_stat.y, dbg.y))
+	if skier.is_crashed and skier.rag_finished() and respawn_t < 0.0:
+		respawn_t = 0.45
+		if autopilot:
+			print("   settled after %.2fs asleep=%s worst_bone_err=%.3fm worst_knee_hyper=%.3fm skis_free=%s pos=%s" % [skier.rag_t, skier.rag_asleep, _rag_stat.x, _rag_stat.y, skier.ski_free, skier.pos])
+			_rag_stat = Vector2.ZERO
+	if state == State.FINISHED and skier.speed < 0.3 and skier.auto_brake:
+		skier.vel = Vector3.ZERO
+
+
+func _update_trails() -> void:
+	if skier.grounded and skier.speed > 0.8:
+		var contacts := skier.ski_contacts()
+		var vdir := skier.vel.normalized()
+		var side := skier.ground_n.cross(vdir).normalized()
+		var width := lerpf(0.08, 0.9, skier.skid)
+		for i in 2:
+			var p: Vector3 = contacts[i]
+			p.y = terrain.height(p.x, p.z)
+			trails.add_point(i, p, skier.ground_n, side, width, skier.skid)
+	else:
+		trails.break_tracks()
+
+
+# ------------------------------------------------------------- autopilot --
+
+func _autopilot() -> void:
+	skier.in_lx = 0.0
+	skier.in_ly = 0.0
+	skier.in_rx = 0.0
+	skier.in_ry = 0.0
+	skier.in_tuck = 0.0
+	skier.in_brake = 0.0
+	skier.in_pop = 0.0
+	skier.in_grab_l = false
+	skier.in_grab_r = false
+	if skier.airborne:
+		_autopilot_air()
+		return
+	if skier.on_rail:
+		# balance: lean against the drift
+		skier.in_lx = clampf(-skier.rail_bal * 4.0 - skier.rail_bal_v * 1.2, -1.0, 1.0)
+		return
+	var tz := skier.pos.z + 26.0
+	var td := auto_lane
+	if mode == Mode.RACE:
+		td = 0.0
+		if next_gate < course.gates.size():
+			var g: Dictionary = course.gates[next_gate]
+			if float(g.z) - skier.pos.z < 70.0:
+				tz = g.z
+				td = g.d * 0.85
+	var tx := terrain.center_x(tz) + td
+	var desired := atan2(tx - skier.pos.x, tz - skier.pos.z)
+	var vf := Vector3(skier.vel.x, 0, skier.vel.z)
+	var cur := atan2(vf.x, vf.z) if vf.length() > 1.0 else skier.yaw
+	if skier.riding_switch:
+		pass
+	var err := wrapf(desired - cur, -PI, PI)
+	skier.in_lx = clampf(-err * 3.5, -1.0, 1.0)
+	if mode == Mode.RACE:
+		skier.in_tuck = 1.0 if absf(err) < 0.1 else 0.0
+		return
+	# park: hold a target speed, then perform the requested trick at the next lip
+	var nf := _next_feature()
+	var lip: float = nf.get("lip", 1e9)
+	var dist := lip - skier.pos.z
+	var target := auto_speed
+	if nf.has("h") and auto_speed <= 0.0:
+		var v_lip := {"S": 9.5, "M": 11.5, "L": 12.5, "XL": 13.5}.get(nf.size, 11.0) as float
+		target = sqrt(v_lip * v_lip + 2.0 * 9.81 * float(nf.h)) + 0.6
+	if dist > 14.0 or dist < -2.0:
+		if skier.speed > target + 0.3:
+			skier.in_brake = 0.6
+		elif skier.speed < target - 1.0:
+			skier.in_tuck = 1.0
+	else:
+		skier.in_rx = float(auto_trick.get("spin", "0"))
+		skier.in_ry = float(auto_trick.get("flip", "0"))
+		var popv := float(auto_trick.get("pop", "1"))
+		if popv > 0.0 and dist < 7.0 and dist > 0.4:
+			skier.in_pop = popv
+	# rails that need an ollie onto them
+	for r in terrain.rails:
+		var a: Vector3 = r.a
+		if r.kind == "rail" and absf(a.x - terrain.center_x(a.z) - auto_lane) < 2.0:
+			var dz := a.z - skier.pos.z
+			if dz > 0.6 and dz < 5.0:
+				skier.in_pop = 0.8
+				skier.in_brake = 0.0
+
+
+func _autopilot_air() -> void:
+	# A "skilled rider": tuck to speed rotation up, spot (open up) to slow it,
+	# aiming to finish the requested rotation exactly at touchdown.
+	var t_rem := maxf(skier.time_to_land(), 0.05)
+	var rates := skier.air_rates()
+	var want_spin := deg_to_rad(float(auto_trick.get("spinto", "0")))
+	var want_flip := TAU * absf(float(auto_trick.get("flips", "0")))
+	var tuck := 0.0
+	if want_flip > 0.0:
+		var rem := want_flip - absf(skier.air_flip)
+		var need := rem / t_rem
+		tuck = 1.0 if absf(rates.x) < need else 0.0
+		if rem < 0.35:
+			tuck = 0.0
+	if want_spin > 0.0:
+		var rem_s := want_spin - absf(skier.air_yaw)
+		var need_s := rem_s / t_rem
+		var dir := signf(rates.y) if absf(rates.y) > 0.1 else 1.0
+		if absf(rates.y) < need_s * 0.97 and rem_s > 0.3:
+			tuck = maxf(tuck, 1.0)
+			skier.in_rx = -dir
+		elif absf(rates.y) > need_s * 1.03 or rem_s < 0.3:
+			skier.in_rx = dir
+	skier.in_tuck = tuck
+	var g := String(auto_trick.get("grab", ""))
+	if g != "" and skier.air_t > 0.2 and t_rem > float(auto_trick.get("grabrelease", "0.45")):
+		skier.in_grab_r = g.contains("r")
+		skier.in_grab_l = g.contains("l")
+		if g.contains("tip"):
+			skier.in_ly = 1.0
+
+
+func _next_feature() -> Dictionary:
+	var best := {}
+	for f in terrain.features:
+		if f.kind == "kicker" and absf(float(f.d) - auto_lane) < 3.0 and float(f.lip) > skier.pos.z - 2.0:
+			if best.is_empty() or float(f.lip) < float(best.lip):
+				best = f
+	return best
+
+
+# ------------------------------------------------------------ automation --
+
+func _automation() -> void:
+	if fps_log and game_t - _fps_t >= 1.0:
+		_fps_t = game_t
+		print("t=%.0f z=%.0f fps=%d" % [game_t, skier.pos.z, Engine.get_frames_per_second()])
+	if shots.size() > 0 and game_t >= float(shots[0]) and not _taking_shot:
+		shots.pop_front()
+		_take_shot()
+	if quit_at > 0.0 and game_t >= quit_at and not _taking_shot:
+		get_tree().quit()
+
+
+func _take_shot() -> void:
+	_taking_shot = true
+	await RenderingServer.frame_post_draw
+	var img := get_viewport().get_texture().get_image()
+	var path := "%s_%02d.png" % [shot_prefix, shot_idx]
+	img.save_png(path)
+	print("saved ", path, "  z=%.0f speed=%.0f" % [skier.pos.z, skier.speed * 3.6])
+	shot_idx += 1
+	_taking_shot = false
+
+
+# ----------------------------------------------------------------- save --
+
+func _load_best() -> void:
+	var cf := ConfigFile.new()
+	if cf.load(SAVE_PATH) == OK:
+		best_time = cf.get_value("race", "best", -1.0)
+		best_score = cf.get_value("park", "best", 0)
+
+
+func _save_best() -> void:
+	var cf := ConfigFile.new()
+	cf.set_value("race", "best", best_time)
+	cf.set_value("park", "best", best_score)
+	cf.save(SAVE_PATH)

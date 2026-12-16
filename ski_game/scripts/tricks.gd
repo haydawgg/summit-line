@@ -1,0 +1,87 @@
+class_name Tricks
+extends RefCounted
+## Turns raw motion data from the skier into trick names and points.
+## Nothing here is triggered by a button: it only describes what the
+## physics actually did.
+
+
+static func _round_to(deg: float, step: float) -> int:
+	return int(roundf(absf(deg) / step)) * int(step)
+
+
+static func describe(info: Dictionary) -> Dictionary:
+	var parts: Array[String] = []
+	var pts := 0.0
+	var clean: bool = info.get("clean", true)
+
+	if info.kind == "butter":
+		var sn := _round_to(float(info.spin), 180.0)
+		var nm: String = ("Nose" if info.nose else "Tail") + " Butter"
+		if sn >= 180:
+			nm += " %d" % sn
+		return {"name": nm, "points": 60 + sn / 180 * 90, "spin": sn, "flips": 0, "clean": true}
+
+	if info.has("rail"):
+		var r: Dictionary = info.rail
+		var rel := absf(float(r.rel))
+		var rn := "50-50"
+		if rel > 150.0:
+			rn = "Switch 50-50"
+		elif rel > 30.0:
+			rn = "Boardslide" if float(r.rel) > 0.0 else "Lipslide"
+		if r.kind == "box":
+			rn = "Box " + rn
+		var on := _round_to(float(r.spin_on), 90.0)
+		if on >= 180:
+			rn = "%d on %s" % [on, rn]
+		var su := int(r.switchups)
+		if su > 0:
+			rn += " + %d switch-up%s" % [su, "s" if su > 1 else ""]
+		parts.append(rn)
+		pts += 100.0 + float(r.dist) * 35.0 + su * 150.0 + on / 90 * 60.0
+
+	var air: float = info.get("air", 0.0)
+	var spin_n := _round_to(float(info.get("spin", 0.0)), 180.0)
+	var flip_f: float = info.get("flip", 0.0)
+	var flip_n := int(roundf(absf(flip_f)))
+	var an := ""
+	if flip_n >= 1:
+		var back := flip_f < 0.0
+		an = "Backflip" if back else "Frontflip"
+		if spin_n >= 180:
+			an = ("Rodeo " if back else "Misty ") + str(spin_n)
+		if flip_n == 2:
+			an = "Double " + an
+		elif flip_n >= 3:
+			an = "Triple " + an
+		pts += flip_n * 450.0 + spin_n / 180 * 120.0
+	elif spin_n >= 360 and float(info.get("max_tilt", 0.0)) > 55.0:
+		an = "Cork " + str(spin_n)
+		pts += spin_n / 180 * 140.0 + 200.0
+	elif spin_n >= 180:
+		an = ("Left " if float(info.spin) > 0.0 else "Right ") + str(spin_n)
+		pts += spin_n / 180 * 110.0
+	elif info.get("shifty", false):
+		an = "Shifty"
+		pts += 90.0
+	var gnames: Array[String] = []
+	for g in info.get("grabs", []):
+		if float(g[1]) >= 0.25:
+			gnames.append(String(g[0]))
+			pts += 120.0 + minf(float(g[1]), 2.0) * 120.0
+	if not gnames.is_empty():
+		an = (an + " " if an != "" else "") + " / ".join(gnames)
+	if an == "" and air > 0.9 and not info.has("rail"):
+		an = "Straight Air"
+		pts += 40.0
+	if an != "":
+		if info.get("switch", false):
+			an = "Switch " + an
+			pts *= 1.2
+		if info.has("rail"):
+			an += " out"
+		parts.append(an)
+	pts += air * 40.0
+	if clean:
+		pts *= 1.25
+	return {"name": "  →  ".join(parts), "points": int(pts), "spin": spin_n, "flips": flip_n, "clean": clean}

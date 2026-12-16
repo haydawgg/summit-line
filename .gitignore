@@ -1,0 +1,7 @@
+# Godot engine binaries (download separately, see README)
+engine/
+# Godot editor/import cache
+ski_game/.godot/
+# test screenshots
+shots/
+*.tmp

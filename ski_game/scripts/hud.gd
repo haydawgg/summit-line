@@ -1,0 +1,576 @@
+class_name Hud
+extends CanvasLayer
+
+const POST_SHADER := """
+shader_type canvas_item;
+uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap;
+uniform float speed_fx = 0.0;
+uniform float flash = 0.0;
+void fragment() {
+	vec2 uv = SCREEN_UV;
+	vec2 c = uv - 0.5;
+	float r = length(c * vec2(1.5, 1.0));
+	vec3 col = texture(screen_tex, uv).rgb;
+	if (speed_fx > 0.001) {
+		float m = smoothstep(0.22, 0.9, r) * speed_fx;
+		vec3 acc = col;
+		for (int i = 1; i <= 7; i++) {
+			acc += texture(screen_tex, uv - c * (float(i) * 0.006 * m)).rgb;
+		}
+		col = acc / 8.0;
+	}
+	float vig = smoothstep(1.1, 0.3, r);
+	col *= mix(0.74, 1.0, vig);
+	col = mix(col, vec3(1.0), flash);
+	COLOR = vec4(col, 1.0);
+}
+"""
+
+
+## Live view of both sticks, triggers and bumpers (F1).
+class InputPad extends Control:
+	var lx := 0.0
+	var ly := 0.0
+	var rx := 0.0
+	var ry := 0.0
+	var lt := 0.0
+	var rt := 0.0
+	var lb := false
+	var rb := false
+	var state_text := ""
+	var font: Font
+
+	func _draw() -> void:
+		var bg := Color(0.02, 0.05, 0.1, 0.45)
+		draw_rect(Rect2(Vector2.ZERO, size), bg)
+		var c1 := Vector2(62, 70)
+		var c2 := Vector2(size.x - 62, 70)
+		for c in [c1, c2]:
+			draw_arc(c, 38, 0, TAU, 40, Color(1, 1, 1, 0.5), 2.0, true)
+		draw_circle(c1 + Vector2(lx, -ly) * 34.0, 9, Color(1.0, 0.6, 0.3))
+		draw_circle(c2 + Vector2(rx, -ry) * 34.0, 9, Color(0.4, 0.8, 1.0))
+		var mid := size.x * 0.5
+		draw_rect(Rect2(mid - 22, 32, 14, 76), Color(1, 1, 1, 0.15))
+		draw_rect(Rect2(mid - 22, 32 + 76 * (1.0 - lt), 14, 76 * lt), Color(1.0, 0.6, 0.3))
+		draw_rect(Rect2(mid + 8, 32, 14, 76), Color(1, 1, 1, 0.15))
+		draw_rect(Rect2(mid + 8, 32 + 76 * (1.0 - rt), 14, 76 * rt), Color(0.4, 0.8, 1.0))
+		draw_rect(Rect2(20, 8, 60, 12), Color(1, 0.85, 0.3) if lb else Color(1, 1, 1, 0.15))
+		draw_rect(Rect2(size.x - 80, 8, 60, 12), Color(1, 0.85, 0.3) if rb else Color(1, 1, 1, 0.15))
+		if font:
+			draw_string(font, Vector2(mid - 30, 124), "LT", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1, 1, 1, 0.7))
+			draw_string(font, Vector2(mid + 6, 124), "RT", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1, 1, 1, 0.7))
+			draw_string(font, Vector2(c1.x - 40, 124), "LEGS", HORIZONTAL_ALIGNMENT_CENTER, 80, 11, Color(1, 1, 1, 0.7))
+			draw_string(font, Vector2(c2.x - 40, 124), "UPPER", HORIZONTAL_ALIGNMENT_CENTER, 80, 11, Color(1, 1, 1, 0.7))
+			draw_string(font, Vector2(0, size.y - 10), state_text, HORIZONTAL_ALIGNMENT_CENTER, size.x, 12, Color(1, 1, 1, 0.9))
+
+
+var font_black: SystemFont
+var font_bold: SystemFont
+var font_reg: SystemFont
+
+var post: ColorRect
+var race_box: Control
+var park_box: Control
+var time_label: Label
+var sub_label: Label
+var speed_label: Label
+var unit_label: Label
+var gates_label: Label
+var miss_label: Label
+var progress_fill: ColorRect
+var progress_bg: ColorRect
+var score_label: Label
+var combo_label: Label
+var combo_bar: ColorRect
+var park_info: Label
+var assist_label: Label
+var trick_label: Label
+var trick_pts: Label
+var trick_t := 0.0
+var msg_label: Label
+var msg_t := 0.0
+var count_label: Label
+var count_t := 0.0
+var title_box: Control
+var title_hint: Label
+var mode_label: Label
+var mode_desc: Label
+var loading_label: Label
+var finish_box: PanelContainer
+var finish_vbox: VBoxContainer
+var pause_box: Control
+var pad: InputPad
+var _t := 0.0
+var _flash := 0.0
+var _park := false
+var _pad_on := true
+
+
+func _ready() -> void:
+	layer = 1
+	font_black = _font(900)
+	font_bold = _font(700)
+	font_reg = _font(400)
+
+	post = ColorRect.new()
+	post.set_anchors_preset(Control.PRESET_FULL_RECT)
+	post.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sh := Shader.new()
+	sh.code = POST_SHADER
+	var sm := ShaderMaterial.new()
+	sm.shader = sh
+	post.material = sm
+	add_child(post)
+
+	race_box = _full()
+	add_child(race_box)
+	park_box = _full()
+	add_child(park_box)
+
+	time_label = _label("0:00.00", 54, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	_place(time_label, Control.PRESET_TOP_WIDE, 0, 22, 0, 100)
+	race_box.add_child(time_label)
+	sub_label = _label("", 20, font_bold, Color(1, 1, 1, 0.85), HORIZONTAL_ALIGNMENT_CENTER)
+	_place(sub_label, Control.PRESET_TOP_WIDE, 0, 96, 0, 130)
+	race_box.add_child(sub_label)
+	gates_label = _label("", 22, font_bold, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
+	_place(gates_label, Control.PRESET_BOTTOM_LEFT, 44, -236, 460, -206)
+	race_box.add_child(gates_label)
+	miss_label = _label("", 18, font_bold, Color(1.0, 0.45, 0.4), HORIZONTAL_ALIGNMENT_LEFT)
+	_place(miss_label, Control.PRESET_BOTTOM_LEFT, 44, -206, 460, -180)
+	race_box.add_child(miss_label)
+
+	score_label = _label("0", 54, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	_place(score_label, Control.PRESET_TOP_WIDE, 0, 22, 0, 100)
+	park_box.add_child(score_label)
+	combo_label = _label("", 22, font_bold, Color(1.0, 0.85, 0.3), HORIZONTAL_ALIGNMENT_CENTER)
+	_place(combo_label, Control.PRESET_TOP_WIDE, 0, 98, 0, 128)
+	park_box.add_child(combo_label)
+	combo_bar = ColorRect.new()
+	combo_bar.color = Color(1.0, 0.85, 0.3, 0.9)
+	combo_bar.anchor_left = 0.5
+	combo_bar.anchor_right = 0.5
+	combo_bar.offset_top = 132
+	combo_bar.offset_bottom = 135
+	park_box.add_child(combo_bar)
+	park_info = _label("", 17, font_bold, Color(1, 1, 1, 0.8), HORIZONTAL_ALIGNMENT_LEFT)
+	_place(park_info, Control.PRESET_BOTTOM_LEFT, 44, -206, 700, -176)
+	park_box.add_child(park_info)
+
+	progress_bg = ColorRect.new()
+	progress_bg.color = Color(1, 1, 1, 0.22)
+	progress_bg.anchor_left = 0.5
+	progress_bg.anchor_right = 0.5
+	progress_bg.offset_left = -170
+	progress_bg.offset_right = 170
+	progress_bg.offset_top = 16
+	progress_bg.offset_bottom = 19
+	add_child(progress_bg)
+	progress_fill = ColorRect.new()
+	progress_fill.color = Color(1, 1, 1, 0.95)
+	progress_fill.size = Vector2(0, 3)
+	progress_bg.add_child(progress_fill)
+
+	speed_label = _label("0", 76, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_RIGHT)
+	_place(speed_label, Control.PRESET_BOTTOM_RIGHT, -360, -150, -48, -58)
+	add_child(speed_label)
+	unit_label = _label("KM/H", 18, font_bold, Color(1, 1, 1, 0.8), HORIZONTAL_ALIGNMENT_RIGHT)
+	_place(unit_label, Control.PRESET_BOTTOM_RIGHT, -360, -62, -50, -36)
+	add_child(unit_label)
+	assist_label = _label("", 14, font_bold, Color(1, 1, 1, 0.6), HORIZONTAL_ALIGNMENT_RIGHT)
+	_place(assist_label, Control.PRESET_TOP_RIGHT, -420, 20, -30, 44)
+	add_child(assist_label)
+
+	trick_label = _label("", 34, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	trick_label.anchor_right = 1.0
+	trick_label.anchor_top = 0.62
+	trick_label.anchor_bottom = 0.62
+	trick_label.offset_bottom = 50
+	trick_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	add_child(trick_label)
+	trick_pts = _label("", 24, font_bold, Color(1.0, 0.85, 0.3), HORIZONTAL_ALIGNMENT_CENTER)
+	trick_pts.anchor_right = 1.0
+	trick_pts.anchor_top = 0.62
+	trick_pts.anchor_bottom = 0.62
+	trick_pts.offset_top = 48
+	trick_pts.offset_bottom = 84
+	add_child(trick_pts)
+
+	msg_label = _label("", 36, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	msg_label.anchor_right = 1.0
+	msg_label.anchor_top = 0.24
+	msg_label.anchor_bottom = 0.24
+	msg_label.offset_bottom = 60
+	add_child(msg_label)
+	count_label = _label("", 150, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	count_label.anchor_right = 1.0
+	count_label.anchor_top = 0.5
+	count_label.anchor_bottom = 0.5
+	count_label.offset_top = -150
+	count_label.offset_bottom = 30
+	add_child(count_label)
+
+	pad = InputPad.new()
+	pad.font = font_bold
+	pad.anchor_top = 1.0
+	pad.anchor_bottom = 1.0
+	pad.offset_left = 40
+	pad.offset_right = 340
+	pad.offset_top = -184
+	pad.offset_bottom = -28
+	pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(pad)
+
+	_build_title()
+	_build_finish()
+	_build_pause()
+	race_box.visible = false
+	park_box.visible = false
+
+
+func _full() -> Control:
+	var c := Control.new()
+	c.set_anchors_preset(Control.PRESET_FULL_RECT)
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return c
+
+
+func _place(c: Control, preset: int, l: float, t: float, r: float, b: float) -> void:
+	c.set_anchors_and_offsets_preset(preset)
+	c.offset_left = l
+	c.offset_top = t
+	c.offset_right = r
+	c.offset_bottom = b
+
+
+func _font(weight: int) -> SystemFont:
+	var f := SystemFont.new()
+	f.font_names = PackedStringArray(["Segoe UI Variable Display", "Segoe UI", "Helvetica Neue", "Arial"])
+	f.font_weight = weight
+	f.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
+	return f
+
+
+func _label(text: String, size: int, font: Font, col: Color, align: HorizontalAlignment) -> Label:
+	var l := Label.new()
+	l.text = text
+	var ls := LabelSettings.new()
+	ls.font = font
+	ls.font_size = size
+	ls.font_color = col
+	ls.shadow_size = maxi(4, size / 8)
+	ls.shadow_color = Color(0.0, 0.03, 0.08, 0.35)
+	ls.shadow_offset = Vector2(0, 2)
+	l.label_settings = ls
+	l.horizontal_alignment = align
+	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return l
+
+
+func _build_title() -> void:
+	title_box = _full()
+	add_child(title_box)
+	var shade := TextureRect.new()
+	var gt := GradientTexture2D.new()
+	var g := Gradient.new()
+	g.set_color(0, Color(0.02, 0.05, 0.12, 0.62))
+	g.set_color(1, Color(0.02, 0.05, 0.12, 0.0))
+	gt.gradient = g
+	gt.fill_from = Vector2(0, 0)
+	gt.fill_to = Vector2(0.66, 0)
+	shade.texture = gt
+	shade.stretch_mode = TextureRect.STRETCH_SCALE
+	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
+	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	title_box.add_child(shade)
+
+	var v := VBoxContainer.new()
+	v.anchor_bottom = 1.0
+	v.offset_left = 80
+	v.offset_right = 980
+	v.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_theme_constant_override("separation", 4)
+	title_box.add_child(v)
+	v.add_child(_label("A L P I N E   F R E E S T Y L E", 17, font_bold, Color(1, 1, 1, 0.8), HORIZONTAL_ALIGNMENT_LEFT))
+	v.add_child(_label("SUMMIT LINE", 96, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT))
+	mode_label = _label("", 30, font_black, Color(1.0, 0.85, 0.3), HORIZONTAL_ALIGNMENT_LEFT)
+	v.add_child(mode_label)
+	mode_desc = _label("", 17, font_reg, Color(1, 1, 1, 0.8), HORIZONTAL_ALIGNMENT_LEFT)
+	v.add_child(mode_desc)
+	var sp := Control.new()
+	sp.custom_minimum_size = Vector2(0, 18)
+	v.add_child(sp)
+	var lines := [
+		["LEFT STICK", "legs & skis — carve, press nose/tail to butter, balance on rails"],
+		["RIGHT STICK", "upper body — hold ← → to wind up a spin, ↑ ↓ to load a flip, before takeoff"],
+		["LT  hold · release", "pop — hold longer and deeper for a bigger ollie, release on the lip"],
+		["RT", "tuck — speed on the ground, faster rotation in the air (let go to slow down)"],
+		["LB / RB + left stick", "grab — tip, tail, safety, mute, japan, blunt, both = truck driver"],
+		["sticks opposite", "shifty"],
+		["B · Y · X", "hockey stop · respawn · set marker"],
+		["D-PAD", "← → spawn speed   ↓ switch stance   ↑ landing assist"],
+	]
+	for ln in lines:
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 16)
+		var k := _label(ln[0], 16, font_bold, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
+		k.custom_minimum_size = Vector2(200, 0)
+		h.add_child(k)
+		h.add_child(_label(ln[1], 16, font_reg, Color(1, 1, 1, 0.82), HORIZONTAL_ALIGNMENT_LEFT))
+		v.add_child(h)
+	var sp2 := Control.new()
+	sp2.custom_minimum_size = Vector2(0, 8)
+	v.add_child(sp2)
+	v.add_child(_label("Keyboard: WASD legs · arrows upper body · Space pop · Shift tuck · Q/E grab · X stop · R respawn · T marker · F1 input view",
+		14, font_reg, Color(1, 1, 1, 0.6), HORIZONTAL_ALIGNMENT_LEFT))
+	v.add_child(_label("Land with your skis lined up to your travel (forward or switch) and your body square to the slope.",
+		14, font_reg, Color(1, 1, 1, 0.6), HORIZONTAL_ALIGNMENT_LEFT))
+	var sp3 := Control.new()
+	sp3.custom_minimum_size = Vector2(0, 18)
+	v.add_child(sp3)
+	title_hint = _label("A / SPACE  DROP IN        LB RB / TAB  CHANGE MODE", 21, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
+	v.add_child(title_hint)
+	loading_label = _label("BUILDING MOUNTAIN…", 28, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	loading_label.set_anchors_preset(Control.PRESET_FULL_RECT)
+	loading_label.visible = false
+	title_box.add_child(loading_label)
+
+
+func _build_finish() -> void:
+	finish_box = PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.03, 0.06, 0.12, 0.68)
+	sb.set_corner_radius_all(20)
+	sb.content_margin_left = 48
+	sb.content_margin_right = 48
+	sb.content_margin_top = 34
+	sb.content_margin_bottom = 34
+	finish_box.add_theme_stylebox_override("panel", sb)
+	finish_box.anchor_left = 0.5
+	finish_box.anchor_right = 0.5
+	finish_box.anchor_top = 0.5
+	finish_box.anchor_bottom = 0.5
+	finish_box.offset_left = -300
+	finish_box.offset_right = 300
+	finish_box.offset_top = -230
+	finish_box.offset_bottom = 230
+	finish_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(finish_box)
+	finish_vbox = VBoxContainer.new()
+	finish_vbox.add_theme_constant_override("separation", 8)
+	finish_box.add_child(finish_vbox)
+	finish_box.visible = false
+
+
+func _build_pause() -> void:
+	pause_box = ColorRect.new()
+	(pause_box as ColorRect).color = Color(0.02, 0.04, 0.1, 0.5)
+	pause_box.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(pause_box)
+	var l := _label("PAUSED\n\nESC / START  resume     BACK / BACKSPACE  menu     Q  quit", 28, font_bold, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	l.set_anchors_preset(Control.PRESET_FULL_RECT)
+	pause_box.add_child(l)
+	pause_box.visible = false
+
+
+# --------------------------------------------------------------- updates --
+
+static func fmt_time(t: float) -> String:
+	t = maxf(t, 0.0)
+	var mins := int(t / 60.0)
+	return "%d:%05.2f" % [mins, t - mins * 60.0]
+
+
+static func fmt_int(v: int) -> String:
+	var s := str(absi(v))
+	var out := ""
+	while s.length() > 3:
+		out = "," + s.substr(s.length() - 3) + out
+		s = s.substr(0, s.length() - 3)
+	return ("-" if v < 0 else "") + s + out
+
+
+func set_mode(park: bool) -> void:
+	_park = park
+
+
+func show_title(on: bool, park: bool) -> void:
+	_park = park
+	title_box.visible = on
+	race_box.visible = not on and not park
+	park_box.visible = not on and park
+	progress_bg.visible = not on
+	pad.visible = not on and _pad_on
+	speed_label.visible = not on
+	unit_label.visible = not on
+	mode_label.text = ("◀   FREESTYLE PARK   ▶" if park else "◀   GIANT SLALOM   ▶")
+	mode_desc.text = ("Kickers S–XL, boxes, rails and a kink. Chain tricks into combos — bail and the combo is gone." if park
+		else "36 gates and 4 jumps. Missed gate +2 s; every clean 360 or flip takes 1 s off your time.")
+
+
+func loading(on: bool) -> void:
+	loading_label.visible = on
+
+
+func set_assist(name: String) -> void:
+	assist_label.text = "LANDING ASSIST  " + name + "   (D-PAD ↑ / F4)"
+
+
+func update_race(t: float, penalty: float, bonus: float, kmh: float, passed: int, missed: int,
+		total: int, progress: float, delta: float) -> void:
+	_t += delta
+	time_label.text = fmt_time(t)
+	var parts: Array[String] = []
+	if penalty > 0.0:
+		parts.append("+%.1f s" % penalty)
+	if bonus > 0.0:
+		parts.append("−%.1f s" % bonus)
+	sub_label.text = "    ".join(parts)
+	speed_label.text = "%d" % int(roundf(kmh))
+	gates_label.text = "GATES  %d / %d" % [passed + missed, total]
+	miss_label.text = ("%d MISSED" % missed) if missed > 0 else ""
+	progress_fill.size = Vector2(340.0 * clampf(progress, 0.0, 1.0), 3)
+
+	if msg_t > 0.0:
+		msg_t -= delta
+		msg_label.modulate = Color(1, 1, 1, clampf(msg_t / 0.4, 0.0, 1.0))
+	if trick_t > 0.0:
+		trick_t -= delta
+		var a := clampf(trick_t / 0.5, 0.0, 1.0)
+		trick_label.modulate = Color(1, 1, 1, a)
+		trick_pts.modulate = Color(1, 1, 1, a)
+	if count_t > 0.0:
+		count_t -= delta
+		count_label.modulate = Color(1, 1, 1, clampf(count_t / 0.35, 0.0, 1.0))
+	if title_box.visible:
+		title_hint.modulate = Color(1, 1, 1, 0.6 + 0.4 * sin(_t * 3.0))
+	var sm := post.material as ShaderMaterial
+	sm.set_shader_parameter("speed_fx", clampf((kmh - 80.0) / 100.0, 0.0, 0.4))
+	_flash = move_toward(_flash, 0.0, delta * 2.5)
+	sm.set_shader_parameter("flash", _flash)
+
+
+func update_park(score: int, combo_frac: float, spawn_kmh: float, marker: bool, switch: bool) -> void:
+	score_label.text = fmt_int(score)
+	combo_bar.offset_left = -150.0 * combo_frac
+	combo_bar.offset_right = 150.0 * combo_frac
+	park_info.text = "SPAWN %d km/h · %s · MARKER %s" % [int(spawn_kmh), "SWITCH" if switch else "REGULAR", "SET" if marker else "—"]
+
+
+func combo(pts: int, n: int) -> void:
+	combo_label.text = ("×%d   %s" % [n, fmt_int(pts)]) if n > 0 else ""
+
+
+func trick_popup(name: String, pts: int, clean: bool) -> void:
+	trick_label.text = name
+	trick_pts.text = ("+%s" % fmt_int(pts) if pts > 0 else "") + ("" if clean else "   sketchy")
+	trick_t = 2.2
+	trick_label.modulate = Color.WHITE
+	trick_pts.modulate = Color.WHITE
+
+
+func update_overlay(s: Skier) -> void:
+	if not pad.visible:
+		return
+	pad.lx = s.in_lx
+	pad.ly = s.in_ly
+	pad.rx = s.in_rx
+	pad.ry = s.in_ry
+	pad.lt = s.pop_charge if s.pop_charge > 0.0 else s.in_pop
+	pad.rt = s.in_tuck
+	pad.lb = s.in_grab_l
+	pad.rb = s.in_grab_r
+	var st := ""
+	if s.airborne:
+		st = "AIR %.1fs   spin %d°   flip %d°" % [s.air_t, int(rad_to_deg(s.air_yaw)), int(rad_to_deg(s.air_flip))]
+		if s.grab_name != "":
+			st += "   " + s.grab_name.to_upper()
+	elif s.on_rail:
+		st = "RAIL   balance %+.2f" % s.rail_bal
+	elif s.is_crashed:
+		st = "BAILED"
+	else:
+		st = ("SWITCH" if s.riding_switch else "REGULAR") + ("   BUTTER" if absf(s.butter) > 0.5 else "")
+	pad.state_text = st
+	pad.queue_redraw()
+
+
+func toggle_overlay() -> void:
+	_pad_on = not _pad_on
+	pad.visible = _pad_on and not title_box.visible
+
+
+func message(text: String, col := Color.WHITE, dur := 1.6) -> void:
+	msg_label.text = text
+	msg_label.label_settings.font_color = col
+	msg_t = dur
+	msg_label.modulate = Color(1, 1, 1, 1)
+
+
+func countdown(text: String) -> void:
+	count_label.text = text
+	count_t = 0.95
+	count_label.modulate = Color(1, 1, 1, 1)
+
+
+func flash(a: float) -> void:
+	_flash = maxf(_flash, a)
+
+
+func show_pause(on: bool) -> void:
+	pause_box.visible = on
+
+
+func _row(a: String, b: String) -> HBoxContainer:
+	var h := HBoxContainer.new()
+	var l := _label(a, 20, font_reg, Color(1, 1, 1, 0.8), HORIZONTAL_ALIGNMENT_LEFT)
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	h.add_child(l)
+	h.add_child(_label(b, 20, font_bold, Color.WHITE, HORIZONTAL_ALIGNMENT_RIGHT))
+	return h
+
+
+func _clear_finish() -> void:
+	for c in finish_vbox.get_children():
+		c.queue_free()
+
+
+func show_finish(run: float, penalty: float, bonus: float, final_t: float, best: float, record: bool,
+		passed: int, total: int, top_kmh: float) -> void:
+	_clear_finish()
+	finish_vbox.add_child(_label("FINISH", 22, font_bold, Color(1, 1, 1, 0.75), HORIZONTAL_ALIGNMENT_CENTER))
+	finish_vbox.add_child(_label(fmt_time(final_t), 78, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
+	if record:
+		finish_vbox.add_child(_label("NEW COURSE RECORD", 22, font_black, Color(1.0, 0.82, 0.2), HORIZONTAL_ALIGNMENT_CENTER))
+	elif best > 0.0:
+		finish_vbox.add_child(_label("BEST %s   (+%.2f)" % [fmt_time(best), final_t - best], 20, font_bold, Color(1, 1, 1, 0.8), HORIZONTAL_ALIGNMENT_CENTER))
+	finish_vbox.add_child(_row("Run time", fmt_time(run)))
+	finish_vbox.add_child(_row("Gates", "%d / %d" % [passed, total]))
+	finish_vbox.add_child(_row("Penalties", "+%.1f s" % penalty))
+	finish_vbox.add_child(_row("Trick bonus", "−%.1f s" % bonus))
+	finish_vbox.add_child(_row("Top speed", "%d km/h" % int(top_kmh)))
+	finish_vbox.add_child(_label("A / SPACE  go again", 20, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
+	finish_box.visible = true
+
+
+func show_park_finish(score: int, best: int, record: bool, best_trick: String, best_pts: int) -> void:
+	_clear_finish()
+	finish_vbox.add_child(_label("PARK RUN", 22, font_bold, Color(1, 1, 1, 0.75), HORIZONTAL_ALIGNMENT_CENTER))
+	finish_vbox.add_child(_label(fmt_int(score), 78, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
+	if record:
+		finish_vbox.add_child(_label("NEW BEST SCORE", 22, font_black, Color(1.0, 0.82, 0.2), HORIZONTAL_ALIGNMENT_CENTER))
+	elif best > 0:
+		finish_vbox.add_child(_label("BEST " + fmt_int(best), 20, font_bold, Color(1, 1, 1, 0.8), HORIZONTAL_ALIGNMENT_CENTER))
+	var bt := _label(best_trick if best_trick != "" else "—", 22, font_bold, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	bt.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	finish_vbox.add_child(_label("Best trick", 18, font_reg, Color(1, 1, 1, 0.7), HORIZONTAL_ALIGNMENT_CENTER))
+	finish_vbox.add_child(bt)
+	if best_pts > 0:
+		finish_vbox.add_child(_label("+" + fmt_int(best_pts), 20, font_bold, Color(1.0, 0.85, 0.3), HORIZONTAL_ALIGNMENT_CENTER))
+	finish_vbox.add_child(_label("A / SPACE  ride again", 20, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
+	finish_box.visible = true
+
+
+func hide_finish() -> void:
+	finish_box.visible = false
