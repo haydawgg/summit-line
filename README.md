@@ -40,7 +40,7 @@ A gamepad is recommended. The sticks are radially dead-zoned, softened near the 
 | RT | Shift | Tuck: speed on the ground, faster rotation in the air; hold to absorb and release to pump |
 | LB / RB + left stick | Q / E | Grabs (tip, tail, safety, mute, japan, blunt; both = truck driver) |
 | Sticks pushed opposite | | Shifty |
-| B | X | Tap for a speed check, hold for a hockey stop |
+| B | X | On snow, tap for a speed check or hold for a hockey stop. On a rail or box, tap to switch up. |
 | Y | R | Respawn |
 | X | T | Set respawn marker (park) |
 | D-pad ← → / ↓ / ↑ | [ ] / Z / F4 | Spawn speed / switch stance / landing assist |

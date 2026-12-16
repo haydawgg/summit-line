@@ -2,6 +2,7 @@ extends SceneTree
 ## Run with Godot --headless --path ski_game --script res://tests/regression.gd
 
 const Game = preload("res://scripts/main.gd")
+const PoseChecks = preload("res://tests/pose_checks.gd")
 const DT := Game.SUBSTEP
 
 var failed := false
@@ -37,17 +38,21 @@ func _run() -> void:
 		_check(_jump(hz) == baseline, "Jump changed at %d Hz" % hz)
 	_test_replay()
 	game.autopilot = false
+	_test_trick_classes()
 	_test_input_shaping()
 	_test_quality()
 	_test_terrain_lod()
 	_test_pop(game.skier)
 	_test_grabs(game.skier)
 	_test_animation(game.skier)
+	_test_pose_checks()
 	_test_spin_timing(game.skier)
 	_test_pump(game.skier)
 	_test_landings(game.skier)
 	_test_ski_follow(game.skier)
 	_test_rail_style(game.skier)
+	_test_rail_switchup(game.skier)
+	_test_rail_entry_grade(game.skier)
 	_test_rails(game.skier)
 	_test_crash(game.skier)
 	game.free()
@@ -124,6 +129,70 @@ func _test_replay() -> void:
 	game._reset_run()
 	_check(not game.skier.legacy_brake, "Legacy braking leaked out of replay")
 	game.auto_trick = {"grab": "rtip"}
+
+
+## All trick classes: the autopilot performs each one on the first park kicker
+## and lands it cleanly on PRO; Tricks.describe names each class correctly.
+func _test_trick_classes() -> void:
+	game.assist = 0
+	game.skier.assist = 0
+	var saved := game.auto_trick
+	var reports: Array = []
+	var cb := func(info: Dictionary): reports.append(info)
+	game.skier.trick_done.connect(cb)
+	var cases := [
+		[{"flip": "-1", "flips": "1"}, "Backflip"],
+		[{"flip": "1", "flips": "1"}, "Frontflip"],
+		[{"spin": "1", "spinto": "360", "roll": "1"}, "Cork 360"],
+		[{"spin": "1", "spinto": "180", "flip": "-1", "flips": "1"}, "Rodeo 180"],
+		[{"spin": "1", "spinto": "180", "flip": "1", "flips": "1"}, "Misty 180"],
+		[{"spin": "1", "spinto": "180"}, "Switch Right 180"],
+		# Existing autopilot combinations must keep their grab/shifty inputs
+		# when a tracked spin is requested.
+		[{"spin": "1", "spinto": "360"}, "Right 360"],
+		[{"spin": "1", "spinto": "360", "grab": "rjapan"}, "Right 360 Japan"],
+		[{"grab": "rtip"}, "Tip"],
+		[{"shifty": "1", "pop": "1"}, "Shifty"],
+	]
+	game.autopilot = true
+	for c in cases:
+		var trick: Dictionary = c[0]
+		reports.clear()
+		game.auto_trick = trick
+		game._reset_run()
+		game.game_t = 0.0
+		game.jump_log.clear()
+		game._start_countdown()
+		game.count_t = 0.0
+		game.count_n = 0
+		for i in 60 * 12:
+			game._process(1.0 / 60.0)
+			if not reports.is_empty():
+				break
+		_check(not reports.is_empty(), "Trick %s was not recognised" % str(trick))
+		if reports.is_empty():
+			continue
+		var info: Dictionary = reports[reports.size() - 1]
+		var res := Tricks.describe(info)
+		_check(res.name == c[1], "Trick %s named '%s' (expected '%s')" % [str(trick), res.name, c[1]])
+		_check(bool(info.get("clean", false)) and bool(res.clean), "Trick %s did not land clean" % str(trick))
+		_check(game.skier.grounded and not game.skier.is_crashed, "Trick %s did not land safely" % str(trick))
+	game.skier.trick_done.disconnect(cb)
+	# Direct naming recognition for the variants.
+	_check(Tricks.describe({"kind": "air", "air": 1.0, "spin": 180.0, "flip": 0.0,
+		"max_tilt": 10.0, "switch": true, "clean": true}).name == "Switch Left 180",
+		"Switch 180 (left) naming failed")
+	_check(Tricks.describe({"kind": "air", "air": 1.0, "spin": 0.0, "flip": -1.0,
+		"max_tilt": 10.0, "clean": true}).name == "Backflip", "Backflip naming failed")
+	_check(Tricks.describe({"kind": "air", "air": 1.0, "spin": -720.0, "flip": 0.0,
+		"max_tilt": 60.0, "clean": true}).name == "Cork 720", "Cork N naming failed")
+	game.autopilot = false
+	game.auto_trick = saved
+	game._reset_run()
+	game.state = game.State.TITLE
+	game.skier.controls = false
+	for input in ["in_lx", "in_ly", "in_rx", "in_ry", "in_pop", "in_tuck", "in_brake"]:
+		game.skier.set(input, 0.0)
 
 
 ## Input shaping: radial dead zone, soft centre, full rim, and frame-rate-
@@ -624,6 +693,181 @@ func _test_rail_style(s: Skier) -> void:
 	s.controls = true
 
 
+## Longest straight box or rail for the switch-up and entry-grade tests.
+func _longest_rail(s: Skier, kind: String) -> Dictionary:
+	var best := {}
+	var best_len := -1.0
+	for r in s.rails:
+		if r.kind == kind and not r.has("next") and not r.has("prev"):
+			var length: float = (r.b - r.a).length()
+			if length > best_len:
+				best = r
+				best_len = length
+	return best
+
+
+## Mount a rail at t0 with a chosen entry skew (degrees off the rail line).
+func _mount_rail(s: Skier, r: Dictionary, t0: float, speed: float, skew_deg := 0.0) -> bool:
+	for input in ["in_lx", "in_ly", "in_rx", "in_ry", "in_pop", "in_tuck", "in_brake"]:
+		s.set(input, 0.0)
+	s.in_grab_l = false
+	s.in_grab_r = false
+	s.controls = true
+	var a: Vector3 = r.a
+	var b: Vector3 = r.b
+	var dir := (b - a).normalized()
+	var flat := Vector3(dir.x, 0.0, dir.z).normalized()
+	var side := flat.cross(Vector3.UP).normalized()
+	var p := a.lerp(b, t0)
+	var rail_yaw := atan2(flat.x, flat.z)
+	s.respawn(s.terrain.point(p.x, p.z), rail_yaw, 0.0)
+	s._takeoff()
+	var ang := deg_to_rad(skew_deg)
+	var vdir := (flat * cos(ang) + side * sin(ang)).normalized()
+	s.pos = p + Vector3.UP * 0.25
+	s.vel = vdir * speed
+	s.body_basis = Basis(Vector3.UP.cross(vdir).normalized(), Vector3.UP, vdir)
+	return s._try_rail() and s.on_rail
+
+
+## Deliberate switch-up: brake taps on a rail or box swap facing, count the
+## move, fire the flourish and respect the cooldown without cheating balance.
+func _test_rail_switchup(s: Skier) -> void:
+	for kind in ["rail", "box"]:
+		var r := _longest_rail(s, kind)
+		_check(not r.is_empty(), "No straight %s for switch-up test" % kind)
+		if r.is_empty():
+			continue
+		_check(_mount_rail(s, r, 0.08, 5.0), "Failed to mount %s for switch-up" % kind)
+		if not s.on_rail:
+			continue
+		s.rail_bal = 0.10
+		s.rail_bal_v = 0.18
+		var yaw0 := s.yaw
+		s.in_brake = 1.0
+		s.step(DT)
+		s.in_brake = 0.0
+		s.step(DT)
+		_check(s.on_rail, "Switch-up left the %s" % kind)
+		_check(int(s._pending_rail.get("switchups", 0)) == 1,
+			"Brake tap did not add a switch-up on %s" % kind)
+		var flip := absf(wrapf(s.yaw - yaw0, -PI, PI))
+		_check(absf(flip - PI) < 0.05, "Switch-up did not reverse facing on %s (%.2f rad)" % [kind, flip])
+		_check(s._switchup_t < 0.05, "Switch-up flourish did not reset on %s" % kind)
+		_check(absf(s.rail_bal - 0.10) < 0.03 and absf(s.rail_bal_v - 0.18) < 0.08,
+			"Switch-up altered rail balance on %s (%.2f, %.2f)" % [kind, s.rail_bal, s.rail_bal_v])
+		# Tapping again inside the cooldown must not register another move.
+		s.in_brake = 1.0
+		s.step(DT)
+		s.in_brake = 0.0
+		s.step(DT)
+		_check(int(s._pending_rail.get("switchups", 0)) == 1,
+			"Switch-up cooldown ignored on %s" % kind)
+		var guard := 0
+		while s.on_rail and s._rail_switch_cd > 0.0 and guard < 240:
+			s.in_lx = clampf(-s.rail_bal * 4.0 - s.rail_bal_v * 1.2, -1.0, 1.0)
+			s.step(DT)
+			guard += 1
+		s.in_lx = 0.0
+		_check(s.on_rail, "Rail ended before the switch-up cooldown on %s" % kind)
+		if s.on_rail:
+			var yaw1 := s.yaw
+			s.in_brake = 1.0
+			s.step(DT)
+			s.in_brake = 0.0
+			s.step(DT)
+			_check(int(s._pending_rail.get("switchups", 0)) == 2,
+				"Second switch-up after cooldown did not register on %s" % kind)
+			var flip2 := absf(wrapf(s.yaw - yaw1, -PI, PI))
+			_check(absf(flip2 - PI) < 0.05, "Second switch-up did not flip back on %s" % kind)
+	for input in ["in_lx", "in_ly", "in_rx", "in_ry", "in_pop", "in_tuck", "in_brake"]:
+		s.set(input, 0.0)
+	s.respawn(s.terrain.course_point(30.0), 0.0, 0.0)
+
+
+## Land with a chosen pending rail record to check entry-grade scoring and clean handling.
+func _land_with_rail(s: Skier, pending: Dictionary) -> Dictionary:
+	var reports: Array = []
+	var cb := func(info: Dictionary): reports.append(info)
+	s.trick_done.connect(cb)
+	var p := s.terrain.course_point(30.0, 0.0)
+	var n := s.terrain.normal(p.x, p.z)
+	s.respawn(p, 0.0, 0.0)
+	s._takeoff()
+	var f := Vector3(sin(s.yaw), 0.0, cos(s.yaw))
+	f = (f - n * f.dot(n)).normalized()
+	s.body_basis = Basis(n.cross(f).normalized(), n, f)
+	s.pos = Vector3(p.x, s.terrain.height(p.x, p.z) + 0.02, p.z)
+	s.vel = f * 8.0 - n * 3.0
+	s.tuck_s = 0.0
+	s.air_t = 1.0
+	s._pending_rail = pending.duplicate(true)
+	s._land(s.terrain.height(p.x, p.z))
+	s.trick_done.disconnect(cb)
+	return reports[0] if not reports.is_empty() else {}
+
+
+## Rail entry-angle grading: aligned mounts stay clean with their old names and
+## full score; oblique mounts are sketchy, renamed/penalised and break combos.
+func _test_rail_entry_grade(s: Skier) -> void:
+	var r := _longest_rail(s, "box")
+	_check(not r.is_empty(), "No straight box for entry grading test")
+	if r.is_empty():
+		return
+	_check(_mount_rail(s, r, 0.25, 6.0, 0.0), "Aligned box mount failed")
+	_check(float(s._pending_rail.get("entry_deg", 99.0)) < 5.0 and bool(s._pending_rail.get("clean_entry", false)),
+		"Aligned box mount was not graded clean (%s)" % str(s._pending_rail))
+	var aligned_pending: Dictionary = s._pending_rail.duplicate(true)
+	s._pending_rail = {}
+	_check(_mount_rail(s, r, 0.25, 6.0, 40.0), "Oblique box mount failed")
+	_check(float(s._pending_rail.get("entry_deg", 0.0)) > 30.0 and not bool(s._pending_rail.get("clean_entry", true)),
+		"Oblique box mount was not graded sketchy (%s)" % str(s._pending_rail))
+	var oblique_pending: Dictionary = s._pending_rail.duplicate(true)
+	s._pending_rail = {}
+	var base := {"kind": "air", "air": 1.0, "spin": 0.0, "flip": 0.0, "max_tilt": 10.0, "clean": true}
+	var ai := base.duplicate()
+	ai["rail"] = aligned_pending
+	var bi := base.duplicate()
+	bi["rail"] = oblique_pending
+	var ares := Tricks.describe(ai)
+	var bres := Tricks.describe(bi)
+	_check(ares.name == "Box 50-50" and bool(ares.clean), "Clean aligned box trick changed (%s)" % ares.name)
+	_check(not bool(bres.clean) and String(bres.name).begins_with("Sketchy Box "),
+		"Sketchy oblique box trick not graded/renamed (%s, clean=%s)" % [bres.name, str(bres.clean)])
+	_check(int(bres.points) < int(ares.points) * 0.8,
+		"Sketchy rail mount did not lose points (%d vs %d)" % [int(bres.points), int(ares.points)])
+	# The skier's landing report carries the rail sketchiness into info.clean.
+	var aligned_info := _land_with_rail(s, aligned_pending)
+	var oblique_info := _land_with_rail(s, oblique_pending)
+	_check(not aligned_info.is_empty() and bool(aligned_info.get("clean", false)),
+		"Clean aligned rail landing lost clean flag")
+	_check(not oblique_info.is_empty() and not bool(oblique_info.get("clean", true)),
+		"Sketchy rail mount landing reported clean")
+	var ores := Tricks.describe(oblique_info) if not oblique_info.is_empty() else {}
+	_check(not oblique_info.is_empty() and String(ores.get("name", "")) == String(bres.name),
+		"Landing report trick name mismatch (%s vs %s)" % [str(ores.get("name", "")), bres.name])
+	# A sketchy rail mount breaks an active park combo like a sketchy landing.
+	game.mode = game.Mode.PARK
+	game.state = game.State.RACE
+	game.combo_pts = 500
+	game.combo_n = 2
+	game.combo_t = 1.0
+	if not oblique_info.is_empty():
+		game._on_trick(oblique_info)
+	_check(game.combo_n == 1 and game.combo_pts < 500,
+		"Sketchy rail mount did not break the combo (n=%d pts=%d)" % [game.combo_n, game.combo_pts])
+	game.combo_pts = 0
+	game.combo_n = 0
+	game.combo_t = 0.0
+	game.best_trick = ""
+	game.best_trick_pts = 0
+	game.hud.combo(0, 0)
+	game.state = game.State.TITLE
+	for input in ["in_lx", "in_ly", "in_rx", "in_ry", "in_pop", "in_tuck", "in_brake"]:
+		s.set(input, 0.0)
+	s.respawn(s.terrain.course_point(30.0), 0.0, 0.0)
+
+
 func _test_rails(s: Skier) -> void:
 	var kink := -1
 	for i in s.rails.size():
@@ -685,3 +929,13 @@ func _test_crash(s: Skier) -> void:
 	_check(not s.rag_finished(), "Respawned a ragdoll that was still sliding")
 	s.speed = 1.0
 	_check(s.rag_finished(), "Slow ragdoll never finished")
+
+
+## Rig/pose gates: joint limits, foot-ski pin, grab reach, transition smoothness,
+## skin weights, frame cost, determinism and the checked-in golden snapshot.
+func _test_pose_checks() -> void:
+	var lab := PoseChecks.new_lab_skier(root)
+	var res: Dictionary = PoseChecks.run_suite(lab, {"golden": PoseChecks.GOLDEN_PATH})
+	for f in res.failures:
+		_check(false, "Pose: " + str(f))
+	lab.free()

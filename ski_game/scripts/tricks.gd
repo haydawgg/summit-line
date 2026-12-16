@@ -5,6 +5,9 @@ extends RefCounted
 ## physics actually did.
 
 
+const RAIL_CLEAN_ENTRY := 30.0  # degrees; mounts above this are sketchy
+
+
 static func _round_to(deg: float, step: float) -> int:
 	return int(roundf(absf(deg) / step)) * int(step)
 
@@ -13,6 +16,7 @@ static func describe(info: Dictionary) -> Dictionary:
 	var parts: Array[String] = []
 	var pts := 0.0
 	var clean: bool = info.get("clean", true)
+	var sketchy_rail := false
 
 	if info.kind == "butter":
 		var sn := _round_to(float(info.spin), 180.0)
@@ -37,6 +41,12 @@ static func describe(info: Dictionary) -> Dictionary:
 		var su := int(r.switchups)
 		if su > 0:
 			rn += " + %d switch-up%s" % [su, "s" if su > 1 else ""]
+		var rail_clean: bool = bool(r.get("clean_entry",
+			float(r.get("entry_deg", 0.0)) <= RAIL_CLEAN_ENTRY))
+		if not rail_clean:
+			sketchy_rail = true
+			clean = false
+			rn = "Sketchy " + rn
 		parts.append(rn)
 		pts += 100.0 + float(r.dist) * 35.0 + su * 150.0 + on / 90 * 60.0
 
@@ -82,6 +92,8 @@ static func describe(info: Dictionary) -> Dictionary:
 			an += " out"
 		parts.append(an)
 	pts += air * 40.0
+	if sketchy_rail:
+		pts *= 0.75
 	if clean:
 		pts *= 1.25
 	return {"name": "  →  ".join(parts), "points": int(pts), "spin": spin_n, "flips": flip_n, "clean": clean}

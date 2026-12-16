@@ -556,7 +556,9 @@ func _build_pause() -> void:
 		["Shift", "RT", "Tuck to absorb bumps or spin faster   ·   let go to pump"],
 		["Q / E + WASD", "LB / RB + left stick", "Grab   ·   hold both for truck driver"],
 		["A / D + opposite arrow", "Opposite sticks", "Shifty"],
-		["X   ·   R", "B   ·   Y", "Hockey stop   ·   respawn"],
+		["X", "B", "On snow: tap for a speed check   ·   hold for a hockey stop"],
+		["X", "B", "On a rail or box: tap to switch up"],
+		["R", "Y", "Respawn"],
 		["T   ·   [ ]   ·   Z", "X   ·   D-pad ← →   ·   ↓", "Park: set a marker   ·   spawn speed   ·   switch stance"],
 		["F4", "D-pad ↑", "Cycle landing assist"],
 	]
