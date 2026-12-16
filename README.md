@@ -8,8 +8,9 @@ A physics-driven alpine ski game made in **Godot 4.8**: a giant-slalom race and 
 
 ## Features
 
-- **Twin-stick body control.** No trick buttons: the left stick drives your legs and skis, the right stick winds up your upper body. Tricks come out of motion and timing.
-- **Rigid-body flight.** Angular momentum is set at takeoff and conserved in the air. Tucking speeds rotation up; opening up (spotting) slows it down. Landings are judged on body tilt and ski alignment, and switch landings count.
+- **Twin-stick body control.** No trick buttons: the left stick drives your legs and skis, the right stick coils your upper body. Hold ←/→ to wind up a spin and let go as you leave the lip — release early and the charge leaks away on the snow, release late and you take off twisted. Push ↑/↓ to load a flip. Tricks come out of motion and timing.
+- **Rigid-body flight.** Angular momentum is set at takeoff and conserved in the air. Tucking speeds rotation up; opening up (spotting) slows it down. Landings are graded: clean keeps your speed, sketchy scrubs speed, breaks your combo and briefly staggers you, and only crashes go to the ragdoll. Landing sideways catches an edge and kills the sideways slide.
+- **Momentum on the ground.** Hold tuck to absorb a compression (kicker transition, knuckle, roller or landing) and let go to extend and pump out with a push along the snow. Carving keeps speed; skidding scrubs it hard.
 - **Freestyle park.** S/M/L/XL kickers with real table, knuckle and landing geometry, plus boxes, rails and a kink rail with balance. Tricks are recognized from the motion: spins, flips, corks, rodeos and mistys, grabs, shiftys, slides and butters, with combo scoring.
 - **Giant slalom.** 36 gates, 4 jumps, gate penalties and trick time bonuses.
 - **Ragdoll crashes.** A mass-weighted position-based ragdoll with joint limits, snow friction, poles hanging from their straps, and skis that release on big crashes.
@@ -26,7 +27,7 @@ A physics-driven alpine ski game made in **Godot 4.8**: a giant-slalom race and 
    ```
    On any platform you can also open `ski_game/project.godot` in the Godot editor and press F5.
 
-A gamepad is recommended.
+A gamepad is recommended. Landing assist defaults to PRO (no air correction, tight landing tolerance); F4 / D-pad ↑ cycles through NORMAL and EASY as accessibility options.
 
 ## Controls
 
@@ -35,7 +36,7 @@ A gamepad is recommended.
 | Left stick | WASD | Legs and skis: carve, nose/tail press (butter), rail balance |
 | Right stick | Arrow keys | Upper body: wind up spins (←/→) and flips (↑/↓) before takeoff; spot in the air |
 | LT (hold, release) | Space / Ctrl | Pop (ollie). Hold longer and deeper for more height |
-| RT | Shift | Tuck: speed on the ground, faster rotation in the air |
+| RT | Shift | Tuck: speed on the ground, faster rotation in the air; hold to absorb and release to pump |
 | LB / RB + left stick | Q / E | Grabs (tip, tail, safety, mute, japan, blunt; both = truck driver) |
 | Sticks pushed opposite | | Shifty |
 | B | X | Hockey stop |
@@ -70,7 +71,7 @@ After importing the project in Godot 4.8, run the headless checks from the repos
 engine/Godot_v4.8-stable_win64_console.exe --headless --path ski_game --script res://tests/regression.gd
 ```
 
-The checks replay the first park jump at 60, 75 and 144 Hz against the same 240 Hz simulation, and verify that a recorded run (including a mid-run respawn event) saved to disk and played back matches the original state exactly. They also cover pop charging, grab contact, kink rails, box and rail impacts, ragdoll ground contact along limbs, skis and poles, graphics presets, animation drivers, and that exactly one terrain detail level is drawn per tile with full detail under the skier.
+The checks replay the first park jump at 60, 75 and 144 Hz against the same 240 Hz simulation, and verify that a recorded run (including a mid-run respawn event) saved to disk and played back matches the original state exactly. They also cover pop charging, spin-release timing (released near the lip, leaked early, and twisted when held through takeoff), pumping absorbed compressions and landings, graded landings (clean, sketchy stagger/combo break and edge catch), grab contact, kink rails, box and rail impacts, ragdoll ground contact along limbs, skis and poles, graphics presets, animation drivers, and that exactly one terrain detail level is drawn per tile with full detail under the skier.
 
 ## Credits
 

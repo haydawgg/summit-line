@@ -69,8 +69,8 @@ class InputPad extends Control:
 			draw_string(font, Vector2(0, size.y - 10), state_text, HORIZONTAL_ALIGNMENT_CENTER, size.x, 12, Color(1, 1, 1, 0.9))
 
 
-## Jump telemetry (F7): pop timing against the lip, wind-up, takeoff rates,
-## and how close the landing came to each crash limit.
+## Jump telemetry (F7): pop and spin-release timing against the lip, coil,
+## takeoff rates, and how close the landing came to each crash limit.
 class TelemetryPanel extends Control:
 	const EARLY := -0.25
 	const LATE := 0.12
@@ -128,15 +128,34 @@ class TelemetryPanel extends Control:
 			var tx := bx + bw * clampf((t - EARLY) / (LATE - EARLY), 0.0, 1.0)
 			draw_circle(Vector2(tx, y + 5), 6, Color(1.0, 0.85, 0.3))
 			_text(vx, y + 9, "%+.0f ms" % (t * 1000.0), Color(1.0, 0.85, 0.3), 11)
+		# Spin release timing: when the wind-up was let go relative to the lip.
+		y += 38
+		_text(lx, y + 9, "SPIN")
+		draw_rect(Rect2(bx, y, bw, 10), Color(1, 1, 1, 0.14))
+		draw_rect(Rect2(lip_x - 1, y - 4, 2, 18), Color(1, 1, 1, 0.85))
+		_text(bx, y + 26, "early", Color(1, 1, 1, 0.4), 10)
+		_text(bx + bw - 22, y + 26, "late", Color(1, 1, 1, 0.4), 10)
+		var st := float(j.get("spin_timing", NAN))
+		if not is_nan(st):
+			var sx := bx + bw * clampf((st - EARLY) / (LATE - EARLY), 0.0, 1.0)
+			draw_circle(Vector2(sx, y + 5), 6, Color(0.55, 0.85, 1.0))
+			_text(vx, y + 9, "%+.0f ms" % (st * 1000.0), Color(0.55, 0.85, 1.0), 11)
+		elif absf(float(j.get("coil", 0.0))) > 0.05:
+			_text(vx, y + 9, "held", Color(1.0, 0.6, 0.4), 11)
+		elif absf(float(j.get("spin_q", 0.0))) > 0.01:
+			_text(vx, y + 9, "rail", Color(1, 1, 1, 0.55), 11)
+		else:
+			_text(vx, y + 9, "none", Color(1, 1, 1, 0.55), 11)
 		y += 38
 		_text(lx, y + 9, "CHARGE")
 		_bar(bx, y, bw, maxf(float(j.pop), 0.0), 1.0, Color(1.0, 0.6, 0.3))
 		_text(vx, y + 9, "%.0f%%" % (maxf(float(j.pop), 0.0) * 100.0), Color(1, 1, 1, 0.7), 11)
 		y += 20
-		_text(lx, y + 9, "WIND")
-		_bar(bx, y, bw, absf(float(j.wind)), 1.0, Color(0.4, 0.8, 1.0))
+		_text(lx, y + 9, "COIL")
+		var coil := absf(float(j.get("coil", j.get("wind", 0.0))))
+		_bar(bx, y, bw, coil, 1.0, Color(0.4, 0.8, 1.0))
 		draw_rect(Rect2(bx + bw * clampf(float(j.wind_peak), 0.0, 1.0) - 1, y - 2, 2, 12), Color(1, 1, 1, 0.75))
-		_text(vx, y + 9, "%.0f%%" % (absf(float(j.wind)) * 100.0), Color(1, 1, 1, 0.7), 11)
+		_text(vx, y + 9, "%.0f%%" % (coil * 100.0), Color(1, 1, 1, 0.7), 11)
 		y += 30
 		_text(lx, y, "takeoff spin %+.0f°/s   flip %+.0f°/s" % [float(j.spin_rate), float(j.flip_rate)], Color(1, 1, 1, 0.85), 12)
 		y += 18
@@ -172,7 +191,7 @@ class TelemetryPanel extends Control:
 		var h := 64.0
 		if not jumps.is_empty():
 			var j: Dictionary = jumps[jumps.size() - 1]
-			h = 44.0 + 26.0 + 38.0 + 20.0 + 30.0 + 18.0
+			h = 44.0 + 26.0 + 38.0 + 38.0 + 20.0 + 30.0 + 18.0
 			if j.has("tilt"):
 				h += 60.0
 			if j.has("reason") and String(j.result) == "crash":
@@ -443,9 +462,9 @@ func _build_title() -> void:
 	v.add_child(sp)
 	var lines := [
 		["LEFT STICK", "legs & skis — carve, press nose/tail to butter, balance on rails"],
-		["RIGHT STICK", "upper body — hold ← → to wind up a spin, ↑ ↓ to load a flip, before takeoff"],
+		["RIGHT STICK", "upper body — hold ← → to coil a spin, let go as you leave the lip; ↑ ↓ loads a flip"],
 		["LT  hold · release", "pop — hold longer and deeper for a bigger ollie, release on the lip"],
-		["RT", "tuck — speed on the ground, faster rotation in the air (let go to slow down)"],
+		["RT  hold · release", "tuck — absorb rollers and landings, let go to extend and pump; quicker air spin"],
 		["LB / RB + left stick", "grab — tip, tail, safety, mute, japan, blunt, both = truck driver"],
 		["sticks opposite", "shifty"],
 		["B · Y · X", "hockey stop · respawn · set marker"],

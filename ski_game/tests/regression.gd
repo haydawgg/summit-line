@@ -22,6 +22,14 @@ func _run() -> void:
 	root.add_child(game)
 	game.set_process(false)
 	_check(not game.hud.assist_label.visible, "Assist leaked onto title")
+	var probe_game := Game.new()
+	var probe_skier := Skier.new()
+	_check(probe_game.assist == 0 and probe_skier.assist == 0, "Default landing assist is not PRO")
+	probe_game.free()
+	probe_skier.free()
+	# Run the checks on PRO regardless of any saved accessibility setting.
+	game.assist = 0
+	game.skier.assist = 0
 	game.autopilot = true
 	game.auto_trick = {"grab": "rtip"}
 	var baseline := _jump(60)
@@ -34,6 +42,9 @@ func _run() -> void:
 	_test_pop(game.skier)
 	_test_grabs(game.skier)
 	_test_animation(game.skier)
+	_test_spin_timing(game.skier)
+	_test_pump(game.skier)
+	_test_landings(game.skier)
 	_test_rails(game.skier)
 	_test_crash(game.skier)
 	game.free()
@@ -240,9 +251,13 @@ func _test_animation(s: Skier) -> void:
 		s.step(DT)
 	s.in_brake = 0.0
 	_check(absf(s._counter) > 0.25, "Hockey stop did not counter-rotate")
+	s._spin_fire = 0.5
+	s._coil_fired = true
+	s._coil_fire_z = 12.0
 	s.respawn(s.terrain.course_point(30.0), 0.0, 10.0)
 	_check(s._shift == 0.0 and s._extend == 0.0 and s._tweak == 0.0 and s._lead == 0.0
-			and s._sway == Vector3.ZERO and s._plant_t == 1.0 and s._counter == 0.0,
+			and s._sway == Vector3.ZERO and s._plant_t == 1.0 and s._counter == 0.0
+			and s._spin_fire == 0.0 and not s._coil_fired and is_nan(s._coil_fire_z),
 			"Respawn kept animation state")
 	s.respawn(s.terrain.course_point(30.0), 0.0, 0.0)
 	_check(s._still == 1.0, "Standing start is not idle")
@@ -257,6 +272,183 @@ func _test_animation(s: Skier) -> void:
 	s.update_visual()
 	_check(s.joints.hand_l.y < s.joints.chest.y, "Finish celebration never relaxed")
 	s.auto_brake = false
+
+
+## One natural-lip jump with the spin wind-up held, then released `release_d`
+## metres before the kicker lip (negative = still held at takeoff).
+func _spin_jump(s: Skier, lip: float, release_d: float) -> Dictionary:
+	game.jump_log.clear()
+	for input in ["in_lx", "in_ly", "in_rx", "in_ry", "in_pop", "in_tuck", "in_brake"]:
+		s.set(input, 0.0)
+	s.in_grab_l = false
+	s.in_grab_r = false
+	var z := lip - 45.0
+	s.respawn(s.terrain.course_point(z, 0.0), atan2(s.terrain.center_slope(z), 1.0), 11.5)
+	s.controls = true
+	var released := false
+	var got_air := false
+	var rate := 0.0
+	var twist := 0.0
+	for i in 240 * 10:
+		if not released and s.pos.z >= lip - release_d:
+			released = true
+		s.in_rx = 0.0 if released else 1.0
+		s.step(DT)
+		if s.airborne and not got_air:
+			got_air = true
+			rate = s.air_rates().y
+			var fwd := Vector3(sin(s.yaw), 0.0, cos(s.yaw))
+			var ski := s.body_basis.z
+			twist = fwd.signed_angle_to(Vector3(ski.x, 0.0, ski.z), Vector3.UP)
+		if got_air and (s.grounded or s.is_crashed):
+			break
+	s.in_rx = 0.0
+	var info: Dictionary = game.jump_log[game.jump_log.size() - 1] if not game.jump_log.is_empty() else {}
+	return {"rate": rate, "twist": twist, "info": info}
+
+
+## Spin timing: letting go near the lip fires the full spin, an early release
+## leaks away on the snow, and taking off still coiled twists the skis.
+func _test_spin_timing(s: Skier) -> void:
+	var lip := 1e9
+	for f in game.terrain.features:
+		if f.kind == "kicker" and float(f.lip) > 0.0:
+			lip = minf(lip, float(f.lip))
+	_check(lip < 1e8, "No park kicker to test spin timing on")
+	if lip >= 1e8:
+		return
+	var near := _spin_jump(s, lip, 0.3)
+	var early := _spin_jump(s, lip, 3.0)
+	var held := _spin_jump(s, lip, -2.0)
+	var full: float = absf(float(near.rate))
+	_check(full > Skier.SPIN_OPEN * 0.8, "Spin released at the lip did not fire (%+.2f rad/s)" % float(near.rate))
+	_check(absf(float(near.twist)) < 0.05, "Released spin started twisted (%.2f rad)" % float(near.twist))
+	_check(absf(float(early.rate)) < full * 0.65, "Early spin release did not leak away (%+.2f vs %+.2f)" % [float(early.rate), float(near.rate)])
+	_check(absf(float(held.rate)) > Skier.SPIN_OPEN * 0.8, "Held coil did not keep the spin (%+.2f rad/s)" % float(held.rate))
+	_check(absf(float(held.twist)) > Skier.HOLD_TWIST * 0.75, "Held coil did not twist the takeoff (%.2f rad)" % float(held.twist))
+	var near_info: Dictionary = near.info
+	_check(not is_nan(float(near_info.get("spin_timing", NAN))) and float(near_info.spin_timing) < 0.0, "Near-lip spin timing missing")
+	_check(float(near_info.get("spin_q", 0.0)) > 0.8, "Near-lip spin charge too small")
+	_check(float(held.info.get("coil", 0.0)) > 0.8, "Held coil not reported")
+	_check(absf(float(early.info.get("spin_timing", 0.0))) > 0.15, "Early spin timing not reported")
+
+
+## Drop the skier onto the snow at p with a chosen ski yaw, tuck and impact.
+func _drop_in(s: Skier, p: Vector3, n: Vector3, speed: float, yaw_deg: float, tuck: float, impact: float) -> void:
+	s.respawn(p, 0.0, 0.0)
+	s._takeoff()
+	var f0 := Vector3(sin(s.yaw), 0.0, cos(s.yaw))
+	var f := (f0 - n * f0.dot(n)).normalized()
+	var basis := Basis(n.cross(f).normalized(), n, f)
+	if yaw_deg != 0.0:
+		basis = Basis(n, deg_to_rad(yaw_deg)) * basis
+	s.body_basis = basis
+	s.pos = Vector3(p.x, s.terrain.height(p.x, p.z) + 0.02, p.z)
+	s.vel = f * speed - n * impact
+	s.tuck_s = tuck
+	s.air_t = 1.0
+	s._land(s.terrain.height(p.x, p.z))
+
+
+## Pumping: tucking absorbs terrain compression and landings; releasing tuck
+## extends the legs and pushes off along the snow.
+func _test_pump(s: Skier) -> void:
+	for input in ["in_lx", "in_ly", "in_rx", "in_ry", "in_pop", "in_tuck", "in_brake"]:
+		s.set(input, 0.0)
+	s.in_grab_l = false
+	s.in_grab_r = false
+	s.controls = true
+	var p := s.terrain.course_point(30.0, 0.0)
+	var n := s.terrain.normal(p.x, p.z)
+	# Landing tucked loads the legs.
+	_drop_in(s, p, n, 8.0, 0.0, 1.0, 6.0)
+	_check(s.grounded and not s.is_crashed, "Tucked landing failed")
+	_check(s._pump > 0.3 and s._pump_armed, "Tucked landing did not load the pump (%.2f)" % s._pump)
+	s.in_tuck = 1.0
+	for i in 6:
+		s.step(DT)
+	_check(s._pump_armed and s._pump > 0.2, "Pump fired while still tucked")
+	var before := s.speed
+	s.in_tuck = 0.0
+	s.step(DT)
+	_check(s.speed > before + 0.25, "Extending did not pump speed (%.2f -> %.2f)" % [before, s.speed])
+	_check(s._pump == 0.0 and not s._pump_armed, "Pump did not reset after extending")
+	# Untucked landing: nothing stored.
+	_drop_in(s, p, n, 8.0, 0.0, 0.0, 6.0)
+	_check(s._pump == 0.0 and not s._pump_armed, "Untucked landing loaded the pump")
+	# Riding the kicker ramp transition tucked loads the legs too.
+	s.in_tuck = 0.0
+	s.respawn(s.terrain.course_point(80.0, 0.0), atan2(s.terrain.center_slope(80.0), 1.0), 12.0)
+	s.controls = true
+	s.in_tuck = 1.0
+	for i in 240 * 4:
+		s.step(DT)
+		if s.pos.z >= 88.5 or s._pump >= 0.5 or s.airborne:
+			break
+	s.in_tuck = 0.0
+	_check(s._pump > 0.2 and s._pump_armed, "Tucked ramp compression did not load the pump (%.2f)" % s._pump)
+
+
+## Graded landings: a clean one keeps speed and control; a sketchy one scrubs
+## speed, staggers the rider, catches edges on sideways landings and breaks the
+## combo multiplier.
+func _test_landings(s: Skier) -> void:
+	for input in ["in_lx", "in_ly", "in_rx", "in_ry", "in_pop", "in_tuck", "in_brake"]:
+		s.set(input, 0.0)
+	s.in_grab_l = false
+	s.in_grab_r = false
+	s.controls = true
+	var reports: Array = []
+	var cb := func(info: Dictionary): reports.append(info)
+	s.trick_done.connect(cb)
+	var p := s.terrain.course_point(30.0, 0.0)
+	var n := s.terrain.normal(p.x, p.z)
+	_drop_in(s, p, n, 8.0, 0.0, 0.0, 3.0)
+	_check(s.grounded and not s.is_crashed and s._stagger == 0.0, "Clean landing staggered the rider")
+	_check(s._pump == 0.0, "Clean untucked landing loaded the pump")
+	var clean_speed := s.vel.length()
+	_check(not reports.is_empty() and bool(reports[0].get("clean", false)), "Clean landing reported sketchy")
+	# 15 degrees of yaw at PRO tolerance (20) is sketchy.
+	_drop_in(s, p, n, 8.0, 15.0, 0.0, 3.0)
+	_check(s.grounded and not s.is_crashed, "15 degree landing crashed")
+	_check(reports.size() > 1 and not bool(reports[1].get("clean", true)), "Sketchy landing reported clean")
+	_check(s._stagger > 0.2, "Sketchy landing did not stagger the rider (%.2f)" % s._stagger)
+	_check(s.vel.length() < clean_speed - 0.5, "Sketchy landing did not scrub speed (%.2f vs %.2f)" % [s.vel.length(), clean_speed])
+	var ski_dir := s.body_basis.z
+	var vt := s.vel - n * s.vel.dot(n)
+	var rest_yaw := rad_to_deg(ski_dir.angle_to(vt))
+	_check(rest_yaw < 10.0, "Sideways landing did not catch an edge (%.1f deg left)" % rest_yaw)
+	# Control is taken away briefly, then returns.
+	s.in_lx = 1.0
+	s.in_pop = 1.0
+	s.step(DT)
+	_check(s._lx == 0.0 and s._pop_hold == 0.0, "Staggered rider kept control")
+	for i in 240:
+		s.step(DT)
+		if s._stagger <= 0.0:
+			break
+		_check(s._lx == 0.0, "Stagger released early")
+	_check(s._lx > 0.5, "Control did not return after the stagger")
+	s.in_lx = 0.0
+	s.in_pop = 0.0
+	s.trick_done.disconnect(cb)
+	# A sketchy landing breaks the park combo; the new trick starts a fresh chain.
+	game.mode = game.Mode.PARK
+	game.state = game.State.RACE
+	game.combo_pts = 500
+	game.combo_n = 2
+	game.combo_t = 1.0
+	game._on_trick({"kind": "air", "air": 1.0, "spin": 180.0, "clean": false})
+	_check(game.combo_n == 1 and game.combo_pts < 500, "Sketchy landing did not break the combo (n=%d pts=%d)" % [game.combo_n, game.combo_pts])
+	game._on_trick({"kind": "air", "air": 1.0, "spin": 180.0, "clean": true})
+	_check(game.combo_n == 2, "Combo did not continue after a clean landing")
+	game.combo_pts = 0
+	game.combo_n = 0
+	game.combo_t = 0.0
+	game.best_trick = ""
+	game.best_trick_pts = 0
+	game.hud.combo(0, 0)
+	game.state = game.State.TITLE
 
 
 func _test_rails(s: Skier) -> void:

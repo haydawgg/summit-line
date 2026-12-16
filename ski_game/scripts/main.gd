@@ -62,7 +62,7 @@ var marker_pos := Vector3.ZERO
 var marker_yaw := 0.0
 var spawn_i := 2
 var spawn_switch := false
-var assist := 1
+var assist := 0
 var quality := 2
 var _switching := false
 
@@ -71,6 +71,8 @@ var autopilot := false
 var auto_lane := 0.0
 var auto_speed := 13.0
 var auto_trick := {}
+var auto_spin_dist := 0.6   # let go of the wind-up this far before the lip
+var auto_pop_dist := 0.4    # release the pop this far before the lip
 var shots: Array = []
 var shot_prefix := "user://shot"
 var shot_idx := 0
@@ -86,6 +88,7 @@ var _debug_rails := false
 var _camview: Array = []
 var _film := ""
 var _quality_override := -1
+var _assist_override := -1
 # Replays: the run being recorded, the last finished one, and playback.
 var _rec: Replay
 var last_replay: Replay
@@ -204,8 +207,13 @@ func _parse_args() -> void:
 					var p := part.split("=")
 					if p.size() == 2:
 						auto_trick[p[0]] = p[1]
+			"spindist":
+				auto_spin_dist = float(val)
+			"popdist":
+				auto_pop_dist = float(val)
 			"assist":
-				assist = int(val)
+				_assist_override = clampi(int(val), 0, ASSIST_NAMES.size() - 1)
+				assist = _assist_override
 			"shots":
 				for s in val.split(","):
 					shots.append(float(s))
@@ -557,9 +565,11 @@ func _run_event(name: String) -> void:
 		"spawn_slower": spawn_i = maxi(spawn_i - 1, 0)
 		"stance": spawn_switch = not spawn_switch
 		"assist":
-			assist = (assist + 2) % 3
+			assist = (assist + 1) % ASSIST_NAMES.size()
 			skier.assist = assist
 			hud.set_assist(ASSIST_NAMES[assist])
+			if _play == null:
+				_save_config()
 
 
 ## Play a recorded run from its first tick.
@@ -718,6 +728,13 @@ func _on_trick(info: Dictionary) -> void:
 	if String(res.name) == "" or state != State.RACE:
 		return
 	if mode == Mode.PARK:
+		if not bool(info.get("clean", true)) and combo_n > 0:
+			# A sketchy landing breaks the chain; the saved trick starts a new one.
+			hud.message("SKETCHY — COMBO BROKEN", Color(1.0, 0.75, 0.3), 1.6)
+			combo_pts = 0
+			combo_n = 0
+			combo_t = 0.0
+			sfx.play("miss", -9.0)
 		combo_pts += int(res.points)
 		combo_n += 1
 		combo_t = COMBO_WINDOW
@@ -770,6 +787,11 @@ func _on_jump_report(info: Dictionary) -> void:
 		else:
 			timing = float(info.lip_dist) / maxf(float(info.speed), 0.5)
 	info["timing"] = timing
+	# Spin release timing against the lip, in seconds: negative is early.
+	var spin_t := NAN
+	if not is_nan(lip) and info.has("spin_fire_z") and not is_nan(float(info.spin_fire_z)):
+		spin_t = (float(info.spin_fire_z) - lip) / maxf(float(info.speed), 0.5)
+	info["spin_timing"] = spin_t
 	info["game_t"] = game_t
 	jump_log.append(info)
 	if jump_log.size() > 32:
@@ -785,8 +807,14 @@ static func format_jump(j: Dictionary) -> String:
 		pop = "pop=%.2f" % float(j.pop)
 		if not is_nan(float(j.timing)):
 			pop += " lip%+.3fs" % float(j.timing)
-	var out := "JUMP %s v=%.1f %.0fdeg %s wind=%+.2f/%.2f spin=%+.0fdeg/s flip=%+.0fdeg/s air=%.2f rot=%+.0f flips=%+.2f -> %s" % [
-		j.source, float(j.speed), float(j.angle), pop, float(j.wind), float(j.wind_peak),
+	var spin := ""
+	if j.has("spin_q"):
+		spin = " q=%+.2f" % float(j.spin_q)
+		if not is_nan(float(j.get("spin_timing", NAN))):
+			spin += " spinlip%+.3fs" % float(j.spin_timing)
+	var out := "JUMP %s v=%.1f %.0fdeg %s%s wind=%+.2f/%.2f spin=%+.0fdeg/s flip=%+.0fdeg/s air=%.2f rot=%+.0f flips=%+.2f -> %s" % [
+		j.source, float(j.speed), float(j.angle), pop, spin,
+		float(j.get("coil", j.get("wind", 0.0))), float(j.wind_peak),
 		float(j.spin_rate), float(j.flip_rate), float(j.air), float(j.spin), float(j.flip), String(j.result).to_upper()]
 	if j.has("tilt"):
 		out += " tilt=%.0f/%.0f yaw=%.0f/%.0f impact=%.1f" % [float(j.tilt), float(j.tol_tilt), float(j.yaw_err), float(j.tol_yaw), float(j.impact)]
@@ -844,9 +872,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		if state == State.RACE or state == State.FINISHED:
 			_run_event("assist")
 		else:
-			assist = (assist + 2) % 3
+			assist = (assist + 1) % ASSIST_NAMES.size()
 			skier.assist = assist
 			hud.set_assist(ASSIST_NAMES[assist])
+			_save_config()
 		hud.message("LANDING ASSIST: " + ASSIST_NAMES[assist], Color(0.6, 0.85, 1.0), 1.2)
 		return
 	if state == State.TITLE:
@@ -1133,10 +1162,14 @@ func _autopilot() -> void:
 		elif skier.speed < target - 1.0:
 			skier.in_tuck = 1.0
 	else:
-		skier.in_rx = float(auto_trick.get("spin", "0"))
+		# Wind up the spin on the approach, then let go just before the lip so
+		# the coil fires as the skis leave the snow.
+		var spin_in := float(auto_trick.get("spin", "0"))
+		if spin_in != 0.0 and dist > auto_spin_dist:
+			skier.in_rx = spin_in
 		skier.in_ry = float(auto_trick.get("flip", "0"))
 		var popv := float(auto_trick.get("pop", "1"))
-		if popv > 0.0 and dist < 7.0 and dist > 0.4:
+		if popv > 0.0 and dist < 7.0 and dist > auto_pop_dist:
 			skier.in_pop = popv
 	# rails that need an ollie onto them
 	for r in terrain.rails:
@@ -1159,7 +1192,15 @@ func _autopilot_air() -> void:
 	if want_flip > 0.0:
 		var rem := want_flip - absf(skier.air_flip)
 		var need := rem / t_rem
-		tuck = 1.0 if absf(rates.x) < need else 0.0
+		var fdir := signf(rates.x) if absf(rates.x) > 0.1 else -1.0
+		if absf(rates.x) < need * 0.97 and rem > 0.3:
+			tuck = 1.0
+			skier.in_ry = fdir
+		elif absf(rates.x) > need * 1.03 or rem < 0.3:
+			skier.in_ry = -fdir
+			tuck = 1.0 if absf(rates.x) < need else 0.0
+		else:
+			tuck = 1.0 if absf(rates.x) < need else 0.0
 		if rem < 0.35:
 			tuck = 0.0
 	if want_spin > 0.0:
@@ -1253,6 +1294,10 @@ func _load_best() -> void:
 		best_score = cf.get_value("park", "best", 0)
 		quality = clampi(cf.get_value("settings", "quality", quality), 0, QUALITY_NAMES.size() - 1)
 		hud.blur_enabled = cf.get_value("settings", "speed_blur", hud.blur_enabled)
+		if _assist_override < 0:
+			assist = clampi(cf.get_value("settings", "assist", assist), 0, ASSIST_NAMES.size() - 1)
+			skier.assist = assist
+			hud.set_assist(ASSIST_NAMES[assist])
 
 
 ## Merge into the existing file so settings and records never erase each other.
@@ -1265,4 +1310,5 @@ func _save_config() -> void:
 	cf.set_value("park", "best", best_score)
 	cf.set_value("settings", "quality", quality)
 	cf.set_value("settings", "speed_blur", hud.blur_enabled)
+	cf.set_value("settings", "assist", assist)
 	cf.save(SAVE_PATH)

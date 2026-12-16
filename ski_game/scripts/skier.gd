@@ -22,8 +22,8 @@ enum St { GROUND, AIR, RAIL, RAGDOLL }
 
 const G := 9.81
 const MASS := 80.0
-const MU_SNOW := 0.04
-const MU_SKID := 0.9
+const MU_SNOW := 0.03
+const MU_SKID := 1.05
 const CDA_STAND := 0.60
 const CDA_TUCK := 0.25
 const RHO := 1.1
@@ -42,18 +42,33 @@ const I_TUCK := Vector3(4.6, 1.15, 5.0)
 const SPIN_OPEN := 6.2
 const FLIP_OPEN := 4.0
 const ROLL_OPEN := 1.6
-const AIR_TORQUE := Vector3(7.0, 3.2, 4.0)
+const AIR_TORQUE := Vector3(5.0, 1.2, 3.0)
 const POP_MIN := 1.3
 const POP_MAX := 4.3
 const COYOTE := 0.1
 const RAIL_MAGNET := 0.32
+# Wind-up release timing: hold the spin stick to coil the upper body, let go to
+# fire it. A charge released while still on the snow leaks away; leaving the
+# snow still coiled starts the spin already twisted off line.
+const WIND_RATE := 4.5
+const SPIN_LEAK := 2.4
+const HOLD_TWIST := 0.30
+const CLEAN_MAX := 0.55
+# Pumping: hold tuck to absorb terrain compressions and landings, then let go
+# to extend the legs and push off along the snow.
+const PUMP_CAP := 1.6
+const PUMP_ABSORB := 1.2
+const PUMP_LAND := 0.075
+const PUMP_GAIN := 1.15
+const PUMP_MIN := 0.12
+const PUMP_DECAY := 0.25
 const LAND_TILT := [26.0, 36.0, 50.0]
 const LAND_YAW := [20.0, 30.0, 44.0]
-const ASSIST_K := [0.0, 1.0, 2.6]
+const ASSIST_K := [0.0, 0.6, 1.8]
 
 var terrain: Terrain
 var rails: Array[Dictionary] = []
-var assist := 1
+var assist := 0
 
 var state := St.GROUND
 var pos := Vector3.ZERO
@@ -174,6 +189,12 @@ var _pop_power := 0.0
 var _jump := {}
 var _takeoff_pop := -1.0
 var _wind_peak := 0.0
+var _spin_fire := 0.0     # released spin charge (signed), leaks on the snow
+var _coil_fired := false  # current wind-up has been released
+var _coil_fire_z := NAN   # world z where the coil was released
+var _pump := 0.0          # stored leg compression, released as speed when extending
+var _pump_armed := false  # loaded while tucked, ready to extend
+var _stagger := 0.0       # seconds of lost control after a sketchy landing
 var _tweak := 0.0        # how far a held grab has been pulled into its tweak
 # Secondary motion: jolts the body feels (landings, bumps, turn changes)
 # throw the arms and poles off their pose, and the legs absorb them.
@@ -245,6 +266,42 @@ func step(dt: float) -> void:
 	speed = vel.length()
 
 
+## Wind-up coil and spin release. Holding the upper-body stick (left/right)
+## coils the body; letting go fires the coil into a spin charge. A charge
+## released while still on the snow leaks away, while taking off still coiled
+## keeps the spin but leaves the skis twisted off the travel line.
+func _update_coil(dt: float) -> void:
+	var old := wind
+	# Buttering uses the right stick to spin on the press, not to wind up.
+	if state == St.GROUND and controls and not auto_brake and absf(_ly) > 0.35 and speed < 22.0:
+		_spin_fire = move_toward(_spin_fire, 0.0, dt * SPIN_LEAK)
+		return
+	wind = move_toward(wind, _rx, dt * WIND_RATE)
+	_wind_peak = maxf(absf(wind), _wind_peak - dt * 1.5)
+	if old != 0.0:
+		if _rx * signf(old) > 0.12:
+			# Still pushing the same way: winding or holding, not releasing.
+			if _coil_fired:
+				_coil_fired = false
+				_spin_fire = 0.0
+				_coil_fire_z = NAN
+			elif absf(wind) > absf(old) + 1e-9:
+				# A fresh wind-up overrides any charge still leaking from before.
+				_spin_fire = 0.0
+				_coil_fire_z = NAN
+		elif not _coil_fired:
+			# Let go: the coiled body snaps loose as a spin charge.
+			_coil_fired = true
+			_spin_fire = old
+			_coil_fire_z = pos.z
+	elif wind != 0.0 and _coil_fired:
+		# Starting a new coil once the last one has fully unwound.
+		_coil_fired = false
+		_spin_fire = 0.0
+		_coil_fire_z = NAN
+	_spin_fire = move_toward(_spin_fire, 0.0, dt * SPIN_LEAK)
+
+
 func cancel_pop() -> void:
 	_pop_held = false
 	_pop_hold = 0.0
@@ -263,10 +320,19 @@ func _read_inputs(dt: float) -> void:
 	_br = in_brake if on else 0.0
 	if auto_brake:
 		_br = 1.0
-	if state != St.AIR:
-		wind = move_toward(wind, _rx, dt * 4.5)
-		# How hard the rider wound up over the last moment (decays slowly).
-		_wind_peak = maxf(absf(wind), _wind_peak - dt * 1.5)
+	_stagger = maxf(0.0, _stagger - dt)
+	if _stagger > 0.0:
+		# Recovering from a sketchy landing: the body is busy staying upright.
+		_lx = 0.0
+		_ly = 0.0
+		_rx = 0.0
+		_ry = 0.0
+		_tk = 0.0
+	if state == St.GROUND or state == St.RAIL:
+		_update_coil(dt)
+	if _stagger > 0.0:
+		cancel_pop()
+		return
 	# Only an existing ground charge can be released during coyote time.
 	if not on or is_crashed or (airborne and (not _pop_held or _since_ground >= COYOTE)):
 		cancel_pop()
@@ -405,7 +471,7 @@ func _step_ground(dt: float) -> void:
 		lat_acc = turn / dt * spd
 		var s := absf(sin(ang))
 		skid = clampf(s * 2.5, 0.0, 1.0) * clampf(spd / 6.0, 0.0, 1.0)
-		var load := G * n.y + absf(lat_acc) * 0.3
+		var load := G * n.y + absf(lat_acc) * 0.18
 		var cda := lerpf(CDA_STAND, CDA_TUCK, tuck_s) + 0.25 * brake_s
 		var decel := MU_SNOW * load + MU_SKID * G * n.y * s + 0.5 * RHO * cda * spd * spd / MASS
 		if brake_s > 0.0 and spd < 4.0:
@@ -413,6 +479,17 @@ func _step_ground(dt: float) -> void:
 		vel = vel.normalized() * maxf(spd - decel * dt, 0.0)
 		if spd > 1.0:
 			riding_switch = vdir.dot(f) < 0.0
+	# Extending loaded legs pushes the skis along the snow (pump).
+	if controls and not auto_brake and _stagger <= 0.0 and _pump_armed and _tk < 0.25 and _pump >= PUMP_MIN:
+		var vh := Vector3(vel.x, 0.0, vel.z)
+		var push_dir := (vh - n * vh.dot(n)).normalized() if vh.length() > 0.2 else f
+		vel += push_dir * (_pump * PUMP_GAIN)
+		_pump = 0.0
+		_pump_armed = false
+	elif _pump > 0.0:
+		_pump = move_toward(_pump, 0.0, dt * PUMP_DECAY)
+		if _pump < PUMP_MIN:
+			_pump_armed = false
 	if vel.length() < 0.15 and (g_t.length() < 0.8 or brake_s > 0.5):
 		vel = Vector3.ZERO
 	var snow_f := (vel - v_before) / dt - g_t
@@ -439,6 +516,13 @@ func _step_ground(dt: float) -> void:
 	if disp.length_squared() > 1e-10:
 		vel = vel.project(disp)
 	pos = np
+	# Leg absorption: terrain pushing up through the skis loads the pump.
+	if controls and not auto_brake and _stagger <= 0.0 and tuck_s > 0.3:
+		var excess := ((vel - v_before) / dt).dot(n)
+		if excess > 0.4:
+			_pump = minf(_pump + excess * dt * PUMP_ABSORB, PUMP_CAP)
+			if _pump >= PUMP_MIN:
+				_pump_armed = true
 	_try_rail()
 
 
@@ -458,8 +542,14 @@ func _takeoff() -> void:
 	crouch = maxf(crouch, 0.3)
 	com = pos + body_basis.y * _com_height()
 	var I := _inertia(tuck_s)
-	var cork := clampf(absf(wind) * 2.0, 0.0, 1.0)
-	var w_body := Vector3(_ry * FLIP_OPEN, -wind * SPIN_OPEN + _ground_yaw_rate * 0.7, _lx * ROLL_OPEN * cork)
+	# A coil released on the snow carries its (leaked) charge into the spin;
+	# leaving while still coiled gives the full spin but starts twisted off line.
+	var spin_amt := clampf(_spin_fire if _coil_fired else wind, -1.0, 1.0)
+	var twist := 0.0 if _coil_fired else wind
+	if twist != 0.0:
+		body_basis = Basis(body_basis.y, -twist * HOLD_TWIST) * body_basis
+	var cork := clampf(absf(spin_amt) * 2.0, 0.0, 1.0)
+	var w_body := Vector3(_ry * FLIP_OPEN, -spin_amt * SPIN_OPEN + _ground_yaw_rate * 0.7, _lx * ROLL_OPEN * cork)
 	ang_mom = body_basis * (I * w_body)
 	_add_neutral_rotation(I)
 	_open_jump("ground", wind)
@@ -476,6 +566,9 @@ func _takeoff() -> void:
 	shifty_max = 0.0
 	_since_ground = 0.0
 	wind = 0.0
+	_spin_fire = 0.0
+	_coil_fired = false
+	_coil_fire_z = NAN
 	_extend_t = 0.0
 	_extend_amt = 0.55 + 0.45 * _pop_power
 	_pop_power = 0.0
@@ -551,9 +644,11 @@ func _add_neutral_rotation(I: Vector3) -> void:
 func _open_jump(source: String, wind_at: float) -> void:
 	var wb := (body_basis.transposed() * ang_mom) / _inertia(tuck_s)
 	var hv := Vector2(vel.x, vel.z).length()
+	var held := 0.0 if _coil_fired else wind_at
 	_jump = {"source": source, "pos": pos, "speed": vel.length(),
 		"angle": rad_to_deg(atan2(vel.y, hv)), "pop": _takeoff_pop, "late": 0.0,
-		"wind": wind_at, "wind_peak": _wind_peak, "spin_rate": rad_to_deg(wb.y),
+		"wind": wind_at, "wind_peak": _wind_peak, "spin_q": _spin_fire, "coil": held,
+		"spin_fire_z": _coil_fire_z, "spin_rate": rad_to_deg(wb.y),
 		"flip_rate": rad_to_deg(wb.x), "tuck": tuck_s, "switch": riding_switch}
 	_takeoff_pop = -1.0
 
@@ -699,6 +794,7 @@ func _land(h: float) -> void:
 		pos.y = h
 		return
 	cancel_pop()
+	var land_tuck := tuck_s
 	var up := body_basis.y
 	var tilt := rad_to_deg(up.angle_to(n))
 	var vt := vel - n * vel.dot(n)
@@ -730,13 +826,24 @@ func _land(h: float) -> void:
 		_crash()
 		return
 	var sketch := maxf(tilt / tol_t, yaw_err / tol_y)
-	_close_jump("clean" if sketch < 0.55 else "sketchy", landing)
+	var clean := sketch < CLEAN_MAX
+	_close_jump("clean" if clean else "sketchy", landing)
+	# Graded landings: clean keeps its speed; a sketchy one scrubs speed and
+	# briefly takes control away while the rider fights to stay upright.
+	var t_sk := clampf((sketch - CLEAN_MAX) / (1.0 - CLEAN_MAX), 0.0, 1.0)
+	_stagger = 0.0 if clean else 0.28 + 0.32 * t_sk
 	# A near miss: arms windmill and the body wobbles while it recovers.
 	_sketch = clampf((sketch - 0.4) / 0.5, 0.0, 1.0)
 	_sketch_t = 0.0
 	_sketch_side = signf(up.dot(n.cross(body_basis.z))) if absf(up.dot(n.cross(body_basis.z))) > 0.01 else 1.0
 	pos.y = h
-	vel = vt * (1.0 - clampf((sketch - 0.4) * 0.5, 0.0, 0.35)) * (1.0 - clampf(impact / 40.0, 0.0, 0.2))
+	var loss := (1.0 - t_sk * 0.35) * (1.0 - clampf(impact / 40.0, 0.0, 0.2))
+	vel = vt * loss
+	if yaw_err > 4.0 and vt.length() > 3.0 and ski.length() > 0.1:
+		# Skis catching an edge on a sideways landing bite off the sideways slide.
+		var sk := ski.normalized()
+		var lateral := vt - sk * vt.dot(sk)
+		vel -= lateral * (clampf((yaw_err - 4.0) / 18.0, 0.0, 1.0) * 0.85 * loss)
 	if ski.length() > 0.1:
 		var sk := ski.normalized()
 		yaw = atan2(sk.x, sk.z)
@@ -749,12 +856,17 @@ func _land(h: float) -> void:
 	ang_mom = Vector3.ZERO
 	compression = clampf(impact / 8.0, 0.2, 1.0)
 	tuck_s = minf(tuck_s, 0.4)
-	info["clean"] = sketch < 0.55
+	info["clean"] = clean
 	info["land_tilt"] = tilt
 	info["land_yaw"] = yaw_err
 	info["pitch_sign"] = signf(body_basis.z.dot(n))
 	info["impact"] = impact
 	info["switch_land"] = sw
+	# Absorbing the landing with tucked legs loads the pump for the exit.
+	if land_tuck > 0.25:
+		_pump = minf(_pump + impact * PUMP_LAND * clampf(land_tuck, 0.0, 1.0), PUMP_CAP)
+		if _pump >= PUMP_MIN:
+			_pump_armed = true
 	if air_t > 0.3 or info.has("rail"):
 		if impact > 1.5:
 			_puff(pos + n * 0.05, impact)
@@ -908,16 +1020,20 @@ func _leave_rail(popped: bool) -> void:
 	crouch = maxf(crouch, 0.3)
 	com = pos + body_basis.y * _com_height()
 	var I := _inertia(tuck_s)
+	var spin_amt := clampf(_spin_fire if _coil_fired else wind, -1.0, 1.0)
+	var twist := 0.0 if _coil_fired else wind
 	# turn the skis back in line with travel on the way out (the natural exit move);
-	# a popped exit with a wind-up spins out instead
+	# a popped exit with a released wind-up spins out instead
 	var fwd := Vector3(sin(yaw), 0.0, cos(yaw))
 	var travel := Vector3(_rail_dir.x, 0.0, _rail_dir.z).normalized()
 	var a_fwd := fwd.signed_angle_to(travel, Vector3.UP)
 	var a_sw := fwd.signed_angle_to(-travel, Vector3.UP)
 	var out := a_fwd if absf(a_fwd) <= absf(a_sw) else a_sw
 	var yaw_w := out / 0.4
-	if popped and absf(wind) > 0.2:
-		yaw_w = -wind * SPIN_OPEN * 0.8
+	if popped and absf(spin_amt) > 0.05:
+		yaw_w = -spin_amt * SPIN_OPEN * 0.8
+		if absf(twist) > 0.001:
+			body_basis = Basis(body_basis.y, -twist * HOLD_TWIST) * body_basis
 	var w_body := Vector3(_ry * FLIP_OPEN * 0.6, yaw_w, 0.0)
 	ang_mom = body_basis * (I * w_body)
 	_takeoff_pop = pop_c if popped else -1.0
@@ -934,6 +1050,9 @@ func _leave_rail(popped: bool) -> void:
 	takeoff_switch = false
 	_since_ground = 0.0
 	wind = 0.0
+	_spin_fire = 0.0
+	_coil_fired = false
+	_coil_fire_z = NAN
 
 
 # ---------------------------------------------------------------- crashes --
@@ -950,6 +1069,9 @@ func _crash() -> void:
 		w = Vector3.UP * _ground_yaw_rate
 	# Seed the ragdoll from this contact, even between rendered frames.
 	cancel_pop()
+	_pump = 0.0
+	_pump_armed = false
+	_stagger = 0.0
 	update_visual()
 	_rag_init(w, vel.length())
 	state = St.RAGDOLL
@@ -1027,6 +1149,12 @@ func respawn(p: Vector3, new_yaw: float, spd: float, switch := false) -> void:
 	_jump = {}
 	_takeoff_pop = -1.0
 	_wind_peak = 0.0
+	_spin_fire = 0.0
+	_coil_fired = false
+	_coil_fire_z = NAN
+	_pump = 0.0
+	_pump_armed = false
+	_stagger = 0.0
 	_cheer_t = -1.0
 	_tweak = 0.0
 	_lead = 0.0
