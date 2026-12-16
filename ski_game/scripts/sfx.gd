@@ -27,6 +27,8 @@ var _gust_t := 0.0
 
 
 func _ready() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
 	var gen := AudioStreamGenerator.new()
 	gen.mix_rate = RATE
 	gen.buffer_length = 0.12
@@ -62,6 +64,8 @@ func play(name: String, vol_db := 0.0, pitch := 1.0) -> void:
 
 
 func update(spd: float, grounded: bool, skid: float, lat_acc: float, crashed: bool) -> void:
+	if not _pb:
+		return
 	_tw = clampf(spd / 40.0, 0.0, 1.0)
 	_tw = 0.04 + _tw * _tw * 0.9
 	var on_snow := grounded and not crashed and spd > 1.0

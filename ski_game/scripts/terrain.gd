@@ -9,10 +9,24 @@ const COURSE_LEN := 2500.0
 const KICKERS := [470.0, 1040.0, 1690.0, 2180.0]
 const KICK_H := 1.7
 const KICK_LEN := 16.0
-const LAT_COLS := 240
-const LAT_A := 150.0
+# Lateral grid: 0.7 m columns on the piste centre widening to 45 m at the
+# edge of the world, so the mountain faces are not built from slivers.
+const LAT_COLS := 336
+const LAT_A := 120.0
+const LAT_POW := 3.0
 const LAT_EXTENT := 2600.0
 const ROWS_PER_CHUNK := 48
+const COLS_PER_CHUNK := 48
+const BANDS := LAT_COLS / COLS_PER_CHUNK
+# Terrain detail levels: row stride, and the closest each level may be drawn.
+# Column stride follows so that coarse quads stay roughly square.
+const LOD_STRIDES := [1, 2, 4, 8, 16]
+const LOD_MIN_DIST := [0.0, 90.0, 240.0, 600.0, 1500.0]
+# Permitted height error as an angle (about one pixel at 1080p).
+const LOD_ANGLE_ERROR := 0.002
+const LOD_FAR := 30000.0
+# How far a camera can stray beyond the piste edge (orbit and crash views).
+const CAMERA_REACH := 25.0
 const RING_CENTER := Vector2(0.0, 1900.0)
 const PARK_GRADE := 0.17
 const PARK_END := 1440.0
@@ -34,6 +48,7 @@ var n_detail := FastNoiseLite.new()
 var n_ridge := FastNoiseLite.new()
 var n_peaks := FastNoiseLite.new()
 var n_crag := FastNoiseLite.new()
+var n_massif := FastNoiseLite.new()
 var base_tab := PackedFloat32Array()
 
 var park := false
@@ -46,6 +61,11 @@ var _rows := PackedFloat32Array()
 var _cols := PackedFloat32Array()
 var _results := {}
 var _mutex := Mutex.new()
+var _workers: Array[Terrain] = []
+var _chunk_count := 0
+# Park features overlapping each FEATURE_BIN metres of z, for quick lookup.
+const FEATURE_BIN := 20.0
+var _feature_bins: Array[PackedInt32Array] = []
 
 
 func _init(park_mode := false) -> void:
@@ -63,15 +83,37 @@ func _init(park_mode := false) -> void:
 	n_ridge.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	n_ridge.seed = 5
 	n_ridge.frequency = 0.0011
-	n_ridge.fractal_type = FastNoiseLite.FRACTAL_RIDGED
-	n_ridge.fractal_octaves = 5
+	# Broad noise, folded once in raw_height(): continuous crests with rounded
+	# tops. Folding finer octaves too would raise every small wiggle into a
+	# full-height needle; the crag noise adds that detail at its own scale.
+	n_ridge.fractal_type = FastNoiseLite.FRACTAL_FBM
+	n_ridge.fractal_octaves = 2
+	n_ridge.fractal_gain = 0.45
+	# Bend the ridgelines so they branch and wander like eroded arêtes.
+	n_ridge.domain_warp_enabled = true
+	n_ridge.domain_warp_type = FastNoiseLite.DOMAIN_WARP_SIMPLEX
+	n_ridge.domain_warp_amplitude = 260.0
+	n_ridge.domain_warp_frequency = 0.0016
+	n_ridge.domain_warp_fractal_type = FastNoiseLite.DOMAIN_WARP_FRACTAL_PROGRESSIVE
+	n_ridge.domain_warp_fractal_octaves = 2
 
+	# Rock buttresses and towers on the faces: broken, not a saw blade.
 	n_crag.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	n_crag.seed = 31
-	n_crag.frequency = 0.0028
+	n_crag.frequency = 0.0034
 	n_crag.fractal_type = FastNoiseLite.FRACTAL_RIDGED
 	n_crag.fractal_octaves = 3
-	n_crag.fractal_gain = 0.4
+	n_crag.fractal_gain = 0.45
+	n_crag.domain_warp_enabled = true
+	n_crag.domain_warp_type = FastNoiseLite.DOMAIN_WARP_SIMPLEX
+	n_crag.domain_warp_amplitude = 90.0
+	n_crag.domain_warp_frequency = 0.004
+
+	# Which stretches of ridge rise into summits and which sag into cols.
+	n_massif.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	n_massif.seed = 13
+	n_massif.frequency = 0.0007
+	n_massif.fractal_octaves = 2
 
 	n_peaks.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	n_peaks.seed = 77
@@ -81,6 +123,7 @@ func _init(park_mode := false) -> void:
 	_build_table()
 	if park:
 		_layout_park()
+		_bin_features()
 
 
 # ---------------------------------------------------------------- profile --
@@ -118,7 +161,10 @@ func _build_table() -> void:
 func base_height(z: float) -> float:
 	var f := clampf(z - Z_MIN, 0.0, float(base_tab.size()) - 1.001)
 	var i := int(f)
-	return lerpf(base_tab[i], base_tab[i + 1], f - float(i))
+	# Linear joins change slope abruptly at every metre, creating tiny
+	# artificial takeoffs on an otherwise smooth convex run.
+	return cubic_interpolate(base_tab[i], base_tab[i + 1], base_tab[maxi(i - 1, 0)],
+			base_tab[mini(i + 2, base_tab.size() - 1)], f - float(i))
 
 
 func center_x(z: float) -> float:
@@ -149,11 +195,26 @@ func course_dir(z: float) -> Vector3:
 func height(x: float, z: float) -> float:
 	var h := raw_height(x, z)
 	if park:
-		var d := x - center_x(z)
-		for f in features:
-			if z > f.z0 and z < f.z1:
-				h += _feature(f, d, z)
+		var bin := int((z - Z_MIN) / FEATURE_BIN)
+		if bin >= 0 and bin < _feature_bins.size():
+			var d := x - center_x(z)
+			for i in _feature_bins[bin]:
+				var f := features[i]
+				if z > f.z0 and z < f.z1:
+					h += _feature(f, d, z)
 	return h
+
+
+func _bin_features() -> void:
+	_feature_bins.resize(ceili((Z_MAX - Z_MIN) / FEATURE_BIN) + 1)
+	for b in _feature_bins.size():
+		_feature_bins[b] = PackedInt32Array()
+	for i in features.size():
+		var f := features[i]
+		var b0 := maxi(int((float(f.z0) - Z_MIN) / FEATURE_BIN), 0)
+		var b1 := mini(int((float(f.z1) - Z_MIN) / FEATURE_BIN), _feature_bins.size() - 1)
+		for b in range(b0, b1 + 1):
+			_feature_bins[b].append(i)
 
 
 func _feature(f: Dictionary, d: float, z: float) -> float:
@@ -209,12 +270,21 @@ func raw_height(x: float, z: float) -> float:
 	var a := absf(d) - hw
 	var e := 0.5 * (a + sqrt(a * a + 36.0))
 	h += 0.06 * e + 0.00012 * e * e / (1.0 + e / 2500.0)
-	var ridge := n_ridge.get_noise_2d(x, z) * 0.5 + 0.5
 	var mtn := smoothstep(650.0, 2500.0, e)
-	h += mtn * (500.0 + 850.0 * ridge)
+	var ridge := 0.0
+	if mtn > 0.0 or z > 3400.0:
+		var fold := n_ridge.get_noise_2d(x, z) * 1.25
+		ridge = clampf((1.0 - sqrt(fold * fold + 0.05)) / (1.0 - sqrt(0.05)), 0.0, 1.0)
+		# Crests over broad valleys; summits where the massif rises.
+		var massif := n_massif.get_noise_2d(x, z) * 0.5 + 0.5
+		h += mtn * (430.0 + 1100.0 * pow(ridge, 1.25) * (0.45 + 0.8 * massif))
 	if e > 350.0:
-		h += n_crag.get_noise_2d(x, z) * 110.0 * smoothstep(350.0, 1400.0, e)
-	h += n_roll.get_noise_2d(x, z) * (1.4 + minf(e * 0.035, 9.0))
+		h += n_crag.get_noise_2d(x, z) * 60.0 * smoothstep(350.0, 1400.0, e)
+	var roll := 1.4
+	if park:
+		# The park is shaped flat, so the kickers keep their designed angles.
+		roll = lerpf(0.3, 1.4, smoothstep(3.0, 30.0, e))
+	h += n_roll.get_noise_2d(x, z) * (roll + minf(e * 0.035, 9.0))
 	if e > 1.0:
 		h += n_detail.get_noise_2d(x, z) * clampf(e / 30.0, 0.0, 1.0) * (1.2 + minf(e * 0.006, 4.0))
 	if z > 3400.0:
@@ -283,8 +353,9 @@ func _add_kink(z0: float, l1: float, l2: float, d: float) -> void:
 	var z2 := zk + l2
 	var x2 := center_x(z2) + d
 	var b := Vector3(x2, raw_height(x2, z2) + 0.5, z2)
-	rails.append({"a": a, "b": k, "half_w": 0.045, "kind": "rail", "name": "kink"})
-	rails.append({"a": k, "b": b, "half_w": 0.045, "kind": "rail", "name": "kink"})
+	var idx := rails.size()
+	rails.append({"feature": idx, "next": idx + 1, "a": a, "b": k, "half_w": 0.045, "kind": "rail", "name": "kink"})
+	rails.append({"feature": idx, "prev": idx, "a": k, "b": b, "half_w": 0.045, "kind": "rail", "name": "kink"})
 
 
 func _layout_park() -> void:
@@ -313,9 +384,20 @@ func normal(x: float, z: float) -> Vector3:
 	var e := 0.4
 	var hl := height(x - e, z)
 	var hr := height(x + e, z)
-	var hd := height(x, z - e)
-	var hu := height(x, z + e)
-	return Vector3(hl - hr, 2.0 * e, hd - hu).normalized()
+	var back := e
+	var front := e
+	# Never average the approach and deck across a sharp takeoff lip.
+	if park:
+		for f in features:
+			var dz := float(f.lip) - z
+			if absf(dz) < e and absf(x - center_x(z) - float(f.d)) < float(f.w) * 0.5 + float(f.fall):
+				if dz >= 0.0:
+					front = dz
+				else:
+					back = -dz
+	var hd := height(x, z - back)
+	var hu := height(x, z + front)
+	return Vector3((hl - hr) / (2.0 * e), 1.0, (hd - hu) / (front + back)).normalized()
 
 
 func point(x: float, z: float) -> Vector3:
@@ -332,7 +414,7 @@ func course_point(z: float, d: float = 0.0) -> Vector3:
 
 func _lateral_offset(t: float) -> float:
 	var at := absf(t)
-	return signf(t) * (LAT_A * at + (LAT_EXTENT - LAT_A) * pow(at, 4.0))
+	return signf(t) * (LAT_A * at + (LAT_EXTENT - LAT_A) * pow(at, LAT_POW))
 
 
 func _build_grid() -> void:
@@ -349,15 +431,37 @@ func _build_grid() -> void:
 		var fine := 1.0 if park and z < PARK_END + 40.0 else 1.8
 		z += lerpf(fine, 9.0, clampf(out / 300.0, 0.0, 1.0))
 	_rows.append(Z_MAX)
+	if park:
+		for f in features:
+			_pin_row(f.lip)
+			if f.kind == "kicker":
+				_pin_row(f.lip + f.t)
+				_pin_row(f.lip + f.t + KNUCKLE)
+	else:
+		for lip in KICKERS:
+			_pin_row(lip)
+
+
+func _pin_row(z: float) -> void:
+	var i := _rows.bsearch(z)
+	if absf(_rows[i - 1] - z) < 0.25:
+		_rows[i - 1] = z
+	elif absf(_rows[i] - z) < 0.25:
+		_rows[i] = z
+	else:
+		_rows.insert(i, z)
 
 
 func _gen_chunk(ci: int) -> void:
-	var r0 := ci * ROWS_PER_CHUNK
+	var r0 := (ci / BANDS) * ROWS_PER_CHUNK
 	var r1 := mini(r0 + ROWS_PER_CHUNK, _rows.size() - 1)
 	var nr := r1 - r0 + 1
-	var nc := LAT_COLS + 1
+	var col0 := (ci % BANDS) * COLS_PER_CHUNK
+	var nc := COLS_PER_CHUNK + 1
+	# Sample one row/column beyond each tile for identical seam normals.
+	var stride := nc + 2
 	var grid := PackedVector3Array()
-	grid.resize((nr + 2) * nc)
+	grid.resize((nr + 2) * stride)
 	var hws := PackedFloat32Array()
 	hws.resize(nr + 2)
 	for rr in nr + 2:
@@ -365,9 +469,9 @@ func _gen_chunk(ci: int) -> void:
 		var z := _rows[r]
 		var c := center_x(z)
 		hws[rr] = half_width(z)
-		for i in nc:
-			var x := c + _cols[i]
-			grid[rr * nc + i] = Vector3(x, height(x, z), z)
+		for i in stride:
+			var x := c + _cols[clampi(col0 + i - 1, 0, LAT_COLS)]
+			grid[rr * stride + i] = Vector3(x, height(x, z), z)
 
 	var verts := PackedVector3Array()
 	var norms := PackedVector3Array()
@@ -375,54 +479,252 @@ func _gen_chunk(ci: int) -> void:
 	verts.resize(nr * nc)
 	norms.resize(nr * nc)
 	uvs.resize(nr * nc)
+	var lo := Vector3.INF
+	var hi := -Vector3.INF
 	for rr in range(1, nr + 1):
 		for i in nc:
-			var il := maxi(i - 1, 0)
-			var ir := mini(i + 1, nc - 1)
-			var dxv := grid[rr * nc + ir] - grid[rr * nc + il]
-			var dzv := grid[(rr + 1) * nc + i] - grid[(rr - 1) * nc + i]
+			var sample := rr * stride + i + 1
+			var dxv := grid[sample + 1] - grid[sample - 1]
+			var dzv := grid[sample + stride] - grid[sample - stride]
 			var o := (rr - 1) * nc + i
-			verts[o] = grid[rr * nc + i]
+			verts[o] = grid[sample]
 			norms[o] = dzv.cross(dxv).normalized()
-			uvs[o] = Vector2(_cols[i], hws[rr])
+			uvs[o] = Vector2(_cols[col0 + i], hws[rr])
+			lo = lo.min(grid[sample])
+			hi = hi.max(grid[sample])
 
+	# Coarser copies of the tile share its border samples. Each is scored by
+	# its worst height error against the full grid.
+	var row_len := (_rows[r1] - _rows[r0]) / float(nr - 1)
+	var col_len := (_cols[col0 + nc - 1] - _cols[col0]) / float(nc - 1)
+	var lines := [[_lod_lines(nr, 1), _lod_lines(nc, 1)]]
+	var steps := [Vector2i(1, 1)]
+	var errors := [0.0]
+	for k in range(1, LOD_STRIDES.size()):
+		var s: int = LOD_STRIDES[k]
+		var sc := 1
+		while sc * 2 <= mini(s, 8) and sc * 2 * col_len <= s * row_len * 1.5:
+			sc *= 2
+		lines.append([_lod_lines(nr, s), _lod_lines(nc, sc)])
+		steps.append(Vector2i(s, sc))
+		errors.append(_lod_error(verts, nc, lines[k][0], lines[k][1]))
+	# The cameras stay near the piste, so a tile far out on the mountainside is
+	# never seen up close. Skip detail it cannot show: finer than its error
+	# allows at that range, or rows far denser than even its closest columns.
+	var inner := 0.0
+	if _cols[col0] * _cols[col0 + nc - 1] > 0.0:
+		inner = minf(absf(_cols[col0]), absf(_cols[col0 + nc - 1]))
+	var nearest := maxf(inner - _max_of(hws) - CAMERA_REACH, 0.0)
+	var col_min := INF
+	for i in nc - 1:
+		col_min = minf(col_min, _cols[col0 + i + 1] - _cols[col0 + i])
+	var base := 0
+	for k in range(LOD_STRIDES.size() - 1, 0, -1):
+		var fine_enough := maxf(float(LOD_MIN_DIST[k]), float(errors[k]) / LOD_ANGLE_ERROR) <= nearest
+		var isotropic := nearest > 150.0 and float(LOD_STRIDES[k]) * row_len <= 0.5 * col_min
+		if fine_enough or isotropic:
+			base = k
+			break
+	# A skirt deeper than the coarsest error hides every crack along a seam,
+	# whichever detail level the neighbouring tile is showing.
+	var skirt: float = errors.max() + 0.15
+	var lods := []
+	for k in LOD_STRIDES.size():
+		if k < base:
+			lods.append([])
+			continue
+		# Coarse levels shade with normals taken at their own vertex spacing;
+		# full-grid normals would carry metre-scale bumps they cannot show.
+		var ln := norms if k == 0 else _lod_normals(verts, r0, col0, nr, nc, lines[k][0], lines[k][1], steps[k])
+		lods.append(_lod_arrays(verts, ln, uvs, nc, lines[k][0], lines[k][1], skirt))
+	lo.y -= skirt
+	_mutex.lock()
+	_results[ci] = {"lods": lods, "errors": errors, "base": base, "radius": (hi - lo).length() * 0.5}
+	_mutex.unlock()
+
+
+func _max_of(values: PackedFloat32Array) -> float:
+	var m := 0.0
+	for v in values:
+		m = maxf(m, v)
+	return m
+
+
+## Normals for a coarse level from global grid samples at its own stride.
+## Neighbouring tiles at the same level read the same samples, so seams match.
+func _lod_normals(verts: PackedVector3Array, r0: int, col0: int, nr: int, nc: int,
+		rows: PackedInt32Array, cols: PackedInt32Array, step: Vector2i) -> PackedVector3Array:
+	var out := PackedVector3Array()
+	out.resize(nr * nc)
+	for r in rows:
+		for c in cols:
+			var gr := r0 + r
+			var gc := col0 + c
+			var dz := _grid_point(gr + step.x, gc, r0, col0, nr, nc, verts) - _grid_point(gr - step.x, gc, r0, col0, nr, nc, verts)
+			var dx := _grid_point(gr, gc + step.y, r0, col0, nr, nc, verts) - _grid_point(gr, gc - step.y, r0, col0, nr, nc, verts)
+			out[r * nc + c] = dz.cross(dx).normalized()
+	return out
+
+
+func _grid_point(gr: int, gc: int, r0: int, col0: int, nr: int, nc: int, verts: PackedVector3Array) -> Vector3:
+	gr = clampi(gr, 0, _rows.size() - 1)
+	gc = clampi(gc, 0, LAT_COLS)
+	var lr := gr - r0
+	var lc := gc - col0
+	if lr >= 0 and lr < nr and lc >= 0 and lc < nc:
+		return verts[lr * nc + lc]
+	var z := _rows[gr]
+	var x := center_x(z) + _cols[gc]
+	return Vector3(x, height(x, z), z)
+
+
+## Grid lines kept at a stride, always including both tile edges.
+func _lod_lines(n: int, s: int) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	for i in range(0, n, s):
+		out.append(i)
+	if out[out.size() - 1] != n - 1:
+		out.append(n - 1)
+	return out
+
+
+## Largest vertical gap between the full grid and a coarser triangulation.
+func _lod_error(verts: PackedVector3Array, nc: int, rows: PackedInt32Array, cols: PackedInt32Array) -> float:
+	var worst := 0.0
+	for a in rows.size() - 1:
+		var r0 := rows[a]
+		var r1 := rows[a + 1]
+		for b in cols.size() - 1:
+			var c0 := cols[b]
+			var c1 := cols[b + 1]
+			var p00 := verts[r0 * nc + c0]
+			var p01 := verts[r0 * nc + c1]
+			var p10 := verts[r1 * nc + c0]
+			var p11 := verts[r1 * nc + c1]
+			# Same diagonal as the index buffer: (r0, c1) to (r1, c0).
+			var n1 := (p01 - p00).cross(p10 - p00)
+			var n2 := (p11 - p01).cross(p10 - p01)
+			for r in range(r0, r1 + 1):
+				var v := float(r - r0) / float(r1 - r0)
+				for c in range(c0, c1 + 1):
+					var u := float(c - c0) / float(c1 - c0)
+					var p := verts[r * nc + c]
+					var o := p00 if u + v <= 1.0 else p01
+					var n := n1 if u + v <= 1.0 else n2
+					var h := o.y - (n.x * (p.x - o.x) + n.z * (p.z - o.z)) / n.y
+					worst = maxf(worst, absf(p.y - h))
+	return worst
+
+
+func _lod_arrays(verts: PackedVector3Array, norms: PackedVector3Array, uvs: PackedVector2Array, nc: int,
+		rows: PackedInt32Array, cols: PackedInt32Array, skirt: float) -> Array:
+	var w := cols.size()
+	var h := rows.size()
+	var lv := PackedVector3Array()
+	var ln := PackedVector3Array()
+	var lu := PackedVector2Array()
+	for r in rows:
+		for c in cols:
+			lv.append(verts[r * nc + c])
+			ln.append(norms[r * nc + c])
+			lu.append(uvs[r * nc + c])
+	# Perimeter loop, then a curtain hanging below it (visible from both sides).
+	var ring := PackedInt32Array()
+	for i in w:
+		ring.append(i)
+	for r in range(1, h):
+		ring.append(r * w + w - 1)
+	for i in range(w - 2, -1, -1):
+		ring.append((h - 1) * w + i)
+	for r in range(h - 2, 0, -1):
+		ring.append(r * w)
+	var n := ring.size()
 	var idx := PackedInt32Array()
-	idx.resize((nr - 1) * (nc - 1) * 6)
+	idx.resize((h - 1) * (w - 1) * 6 + n * 12)
 	var k := 0
-	for r in nr - 1:
-		for i in nc - 1:
-			var a := r * nc + i
-			var b := a + 1
-			var c2 := a + nc
-			var d2 := c2 + 1
-			idx[k] = a; idx[k + 1] = b; idx[k + 2] = c2
-			idx[k + 3] = b; idx[k + 4] = d2; idx[k + 5] = c2
+	for r in h - 1:
+		for i in w - 1:
+			var a := r * w + i
+			idx[k] = a; idx[k + 1] = a + 1; idx[k + 2] = a + w
+			idx[k + 3] = a + 1; idx[k + 4] = a + w + 1; idx[k + 5] = a + w
 			k += 6
-
+	var base := lv.size()
+	for i in ring:
+		lv.append(lv[i] - Vector3(0.0, skirt, 0.0))
+		ln.append(ln[i])
+		lu.append(lu[i])
+	for j in n:
+		var t0 := ring[j]
+		var t1 := ring[(j + 1) % n]
+		var b0 := base + j
+		var b1 := base + (j + 1) % n
+		idx[k] = t0; idx[k + 1] = t1; idx[k + 2] = b0
+		idx[k + 3] = t1; idx[k + 4] = b1; idx[k + 5] = b0
+		idx[k + 6] = t0; idx[k + 7] = b0; idx[k + 8] = t1
+		idx[k + 9] = t1; idx[k + 10] = b0; idx[k + 11] = b1
+		k += 12
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = verts
-	arrays[Mesh.ARRAY_NORMAL] = norms
-	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_VERTEX] = lv
+	arrays[Mesh.ARRAY_NORMAL] = ln
+	arrays[Mesh.ARRAY_TEX_UV] = lu
 	arrays[Mesh.ARRAY_INDEX] = idx
-	_mutex.lock()
-	_results[ci] = arrays
-	_mutex.unlock()
+	return arrays
+
+
+func _gen_worker(i: int) -> void:
+	var w := _workers[i]
+	for ci in range(i, _chunk_count, _workers.size()):
+		w._gen_chunk(ci)
 
 
 func build_terrain(parent: Node3D, material: Material) -> void:
 	_build_grid()
-	var nchunks := ceili(float(_rows.size() - 1) / ROWS_PER_CHUNK)
-	var gid := WorkerThreadPool.add_group_task(_gen_chunk, nchunks, -1, true, "terrain")
+	var nchunks := ceili(float(_rows.size() - 1) / ROWS_PER_CHUNK) * BANDS
+	# Each worker builds with a private copy of the terrain, so no hot data
+	# is shared. Object calls (every noise sample) still take a global lock,
+	# so beyond about six threads the build gets slower, not faster.
+	_workers.clear()
+	for i in clampi(OS.get_processor_count(), 1, 6):
+		var w := Terrain.new(park)
+		w._rows = _rows.duplicate()
+		w._cols = _cols.duplicate()
+		_workers.append(w)
+	_chunk_count = nchunks
+	var gid := WorkerThreadPool.add_group_task(_gen_worker, _workers.size(), -1, true, "terrain")
 	WorkerThreadPool.wait_for_group_task_completion(gid)
+	for w: Terrain in _workers:
+		_results.merge(w._results)
+	_workers.clear()
 	for ci in nchunks:
-		var mesh := ArrayMesh.new()
-		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, _results[ci])
-		mesh.surface_set_material(0, material)
-		var mi := MeshInstance3D.new()
-		mi.mesh = mesh
-		mi.name = "TerrainChunk%d" % ci
-		parent.add_child(mi)
+		var res: Dictionary = _results[ci]
+		var errors: Array = res.errors
+		var radius: float = res.radius
+		# Nearest-point distance at which each level may take over. Godot
+		# measures visibility ranges to the tile centre, so add its radius.
+		var base: int = res.base
+		var starts := {base: 0.0}
+		var last := base
+		for k in range(base + 1, errors.size()):
+			var d := maxf(maxf(float(LOD_MIN_DIST[k]), float(errors[k]) / LOD_ANGLE_ERROR), float(starts[last]))
+			if d > LOD_FAR:
+				break
+			starts[k] = d
+			last = k
+		for k in range(base, last + 1):
+			var begin := 0.0 if k == base else float(starts[k]) + radius
+			var end := 0.0 if k == last else float(starts[k + 1]) + radius
+			if end > 0.0 and end <= begin:
+				continue
+			var mesh := ArrayMesh.new()
+			mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, res.lods[k])
+			mesh.surface_set_material(0, material)
+			var mi := MeshInstance3D.new()
+			mi.mesh = mesh
+			mi.name = "TerrainChunk%d_LOD%d" % [ci, k]
+			mi.visibility_range_begin = begin
+			mi.visibility_range_end = end
+			parent.add_child(mi)
 	_results.clear()
 
 

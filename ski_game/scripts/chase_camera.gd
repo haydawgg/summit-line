@@ -27,7 +27,18 @@ func _ready() -> void:
 
 
 func snap() -> void:
+	trauma = 0.0
+	h_offset = frame_offset
+	v_offset = 0.0
+	if mode == Mode.ORBIT:
+		_look = target.focus()
+		global_position = _look + Vector3(sin(orbit_angle), 0, cos(orbit_angle)) * orbit_dist + Vector3.UP * 0.9
+		fov = 55.0
+		look_at(_look, Vector3.UP)
+		return
 	_dir = Vector3(sin(target.yaw), 0, cos(target.yaw))
+	if target.riding_switch:
+		_dir = -_dir
 	var p := _desired_chase(0.0)
 	global_position = p
 	_look = target.focus() + Vector3.UP * 0.1 + _dir * 3.0
@@ -41,7 +52,7 @@ func _desired_chase(spd: float) -> Vector3:
 	if park:
 		dist = lerpf(6.2, 7.2, k)
 		height = 2.7
-	var d := target.focus() - Vector3.UP * 0.9 - _dir * dist + Vector3.UP * height
+	var d := target.render_focus - Vector3.UP * 0.9 - _dir * dist + Vector3.UP * height
 	var gh := terrain.height(d.x, d.z)
 	d.y = maxf(d.y, gh + 1.1)
 	return d
@@ -49,7 +60,7 @@ func _desired_chase(spd: float) -> Vector3:
 
 func update_cam(delta: float) -> void:
 	_t += delta
-	var p := target.focus() - Vector3.UP * 0.9
+	var p := target.render_focus - Vector3.UP * 0.9
 	var spd := target.speed
 	match mode:
 		Mode.CHASE:
@@ -69,7 +80,7 @@ func update_cam(delta: float) -> void:
 			var lt := p + Vector3.UP * 1.0 + _dir * 3.0
 			if target.is_crashed:
 				# pull back and up, trail the tumbling body smoothly
-				var body := target.focus()
+				var body := target.render_focus
 				desired = body - _dir * 4.8 + Vector3.UP * 2.0
 				desired.y = maxf(desired.y, terrain.height(desired.x, desired.z) + 1.5)
 				follow = 6.0
@@ -92,6 +103,11 @@ func update_cam(delta: float) -> void:
 	look_at(_look, Vector3.UP)
 
 	trauma = move_toward(trauma, 0.0, delta * 1.4)
+	if mode == Mode.FIXED:
+		fov = 64.0
+		h_offset = 0.0
+		v_offset = 0.0
+		return
 	var shake := trauma * trauma * 0.3 + clampf((spd - 22.0) / 25.0, 0.0, 1.0) * 0.012
 	h_offset = _noise.get_noise_2d(_t * 22.0, 0.0) * shake + frame_offset
 	v_offset = _noise.get_noise_2d(0.0, _t * 22.0) * shake

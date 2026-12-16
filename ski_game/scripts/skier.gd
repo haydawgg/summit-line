@@ -105,6 +105,7 @@ var side_force := 0.0
 var wind := 0.0
 var pop_charge := 0.0
 var _pop_held := false
+var _pop_blocked := false
 var _pop_peak := 0.0
 var _pop_hold := 0.0
 var _since_ground := 99.0
@@ -135,6 +136,7 @@ var rail_speed := 0.0
 var rail_bal := 0.0
 var rail_bal_v := 0.0
 var _rail_dir := Vector3.FORWARD
+var _rail_exit_t := 0.0
 
 # --- visual state
 var lean := 0.0
@@ -144,6 +146,29 @@ var smooth_up := Vector3.UP
 var twist := 0.0
 var joints := {}
 var _t := 0.0
+var _idle_t := 0.0
+var _rng := RandomNumberGenerator.new()
+var _previous_transform := Transform3D.IDENTITY
+var _previous_focus := Vector3.ZERO
+var render_focus := Vector3.ZERO
+var _air_weight := 0.0
+var _grab_weight := 0.0
+var _pose_grab := ""
+var _pose_side := 0
+# Visual-only animation drivers (advanced on the fixed clock in _advance_pose).
+var _extend := 0.0       # takeoff leg/arm extension, rising then decaying
+var _extend_t := 9.0     # time since the last takeoff
+var _extend_amt := 0.6   # how explosive the last takeoff was
+var _lead := 0.0         # upper body leading (+) or checking (-) the spin, rad
+var _wrap := 0.0         # arms wrapping into the spin, -1..1
+var _head_yaw := 0.0     # head turned beyond the chest, rad
+var _shift := 0.0        # shifty: skis and legs swung relative to the body, rad
+var _load := 0.0         # flip wind-up on the ground (-1 back .. 1 front)
+var _rail_w := 0.0       # balance arms on rails, 0..1
+var _land_eta := 9.0     # seconds until touchdown, refreshed ten times a second
+var _eta_t := 0.0
+var _pop_power := 0.0
+var _tweak := 0.0        # how far a held grab has been pulled into its tweak
 
 var crash_reason := ""
 var debug_rails := false
@@ -165,7 +190,15 @@ func _ready() -> void:
 
 # ============================================================ simulation ==
 
+func idle(dt: float) -> void:
+	_idle_t += dt
+
+
 func step(dt: float) -> void:
+	_previous_focus = focus()
+	if not is_crashed:
+		_previous_transform = _pose_transform()
+	_idle_t = 0.0
 	_t += dt
 	_read_inputs(dt)
 	match state:
@@ -180,7 +213,17 @@ func step(dt: float) -> void:
 			return
 	if state != St.RAGDOLL:
 		_fence()
+	if not is_crashed:
+		_advance_pose(dt)
 	speed = vel.length()
+
+
+func cancel_pop() -> void:
+	_pop_held = false
+	_pop_hold = 0.0
+	_pop_peak = 0.0
+	pop_charge = 0.0
+	_pop_blocked = in_pop >= 0.12
 
 
 func _read_inputs(dt: float) -> void:
@@ -195,8 +238,15 @@ func _read_inputs(dt: float) -> void:
 		_br = 1.0
 	if state != St.AIR:
 		wind = move_toward(wind, _rx, dt * 4.5)
-	var p := in_pop if on else 0.0
-	if p > 0.22:
+	# Only an existing ground charge can be released during coyote time.
+	if not on or is_crashed or (airborne and (not _pop_held or _since_ground >= COYOTE)):
+		cancel_pop()
+		return
+	var p := in_pop
+	if _pop_blocked:
+		_pop_blocked = p >= 0.12
+		return
+	if p > 0.22 and not airborne:
 		if not _pop_held:
 			_pop_held = true
 			_pop_hold = 0.0
@@ -205,13 +255,20 @@ func _read_inputs(dt: float) -> void:
 		_pop_peak = maxf(_pop_peak, p)
 		pop_charge = clampf(_pop_hold / 0.38, 0.0, 1.0) * _pop_peak
 	elif _pop_held and p < 0.12:
-		_pop_held = false
-		_do_pop(pop_charge)
-		pop_charge = 0.0
+		var charge := pop_charge
+		cancel_pop()
+		_do_pop(charge)
 
 
 func _inertia(t: float) -> Vector3:
 	return I_OPEN.lerp(I_TUCK, clampf(t, 0.0, 1.0))
+
+
+func _flight_inertia() -> Vector3:
+	var I := _inertia(tuck_s)
+	I.y *= 1.0 + 1.1 * spot
+	I.x *= 1.0 + 0.45 * spot
+	return I
 
 
 func _com_height() -> float:
@@ -226,6 +283,7 @@ func _ground_basis() -> Basis:
 
 
 func _do_pop(c: float) -> void:
+	_pop_power = c
 	var imp := lerpf(POP_MIN, POP_MAX, c)
 	match state:
 		St.GROUND:
@@ -287,7 +345,7 @@ func _step_ground(dt: float) -> void:
 	yaw = wrapf(yaw + yaw_rate * dt, -PI, PI)
 	_ground_yaw_rate = yaw_rate
 	if absf(butter) > 0.5:
-		butter_yaw += yaw_rate * dt
+		butter_yaw += -_rx * 3.4 * absf(butter) * (1.0 - brake_s) * dt
 		butter_t += dt
 	elif butter_t > 0.0:
 		_finish_butter()
@@ -329,16 +387,24 @@ func _step_ground(dt: float) -> void:
 
 	var np := pos + vel * dt
 	var h := terrain.height(np.x, np.z)
-	if h < np.y - 0.5 * G * dt * dt - 0.0001 and vel.length() > 4.0:
+	# Leave convex lips even at low speed. Allow for float noise far downhill.
+	var gap := np.y - h
+	var tolerance := maxf(0.0001, (absf(np.y) + absf(np.z)) * 1.2e-7)
+	if gap > 0.5 * G * dt * dt + tolerance:
 		pos = np
 		_takeoff()
 		return
-	# follow the surface: the new velocity points along the path actually travelled
+	# Redirect along the actual chord. A sudden uphill change absorbs the
+	# normal component instead of redirecting full speed up a wall.
 	np.y = h
-	var sp := vel.length()
 	var disp := np - pos
-	if disp.length() > 0.00001:
-		vel = disp.normalized() * sp
+	var run := Vector2(disp.x, disp.z).length()
+	if disp.y > run * 1.5 + 0.001:
+		crash_reason = "steep terrain"
+		_crash()
+		return
+	if disp.length_squared() > 1e-10:
+		vel = vel.project(disp)
 	pos = np
 	_try_rail()
 
@@ -365,6 +431,8 @@ func _takeoff() -> void:
 	_add_neutral_rotation(I)
 	takeoff_switch = riding_switch
 	spot = 0.0
+	_wx = w_body.x
+	_wy = w_body.y
 	air_t = 0.0
 	air_yaw = 0.0
 	air_flip = 0.0
@@ -374,6 +442,11 @@ func _takeoff() -> void:
 	shifty_max = 0.0
 	_since_ground = 0.0
 	wind = 0.0
+	_extend_t = 0.0
+	_extend_amt = 0.55 + 0.45 * _pop_power
+	_pop_power = 0.0
+	_land_eta = time_to_land()
+	_eta_t = 0.1
 	took_off.emit()
 
 
@@ -390,13 +463,19 @@ func air_rates() -> Vector2:
 	return Vector2(_wx, _wy)
 
 
+func _flight_velocity(v: Vector3, dt: float) -> Vector3:
+	v.y -= G * dt
+	var cda := lerpf(CDA_STAND, CDA_TUCK, tuck_s)
+	return v * (1.0 - 0.5 * RHO * cda * v.length() * dt / MASS)
+
+
 ## Seconds until the skis reach the snow on the current ballistic path.
 func time_to_land() -> float:
 	var p := pos
 	var v := vel
 	var t := 0.0
 	while t < 4.0:
-		v.y -= G * 0.02
+		v = _flight_velocity(v, 0.02)
 		p += v * 0.02
 		t += 0.02
 		if p.y <= terrain.height(p.x, p.z):
@@ -405,7 +484,7 @@ func time_to_land() -> float:
 
 ## A clean takeoff rotates the body with the trajectory so it arrives square
 ## to the landing. Predict the flight against the terrain and add exactly that
-## rotation (open body); tucking or arm-waving then changes it.
+## rotation (current tuck); tucking or arm-waving then changes it.
 func _add_neutral_rotation(I: Vector3) -> void:
 	var p := com
 	var v := vel
@@ -414,7 +493,7 @@ func _add_neutral_rotation(I: Vector3) -> void:
 	var up_land := Vector3.UP
 	var found := false
 	while t < 5.0:
-		v.y -= G * dt
+		v = _flight_velocity(v, dt)
 		p += v * dt
 		t += dt
 		var feet := p - Vector3.UP * _com_height()
@@ -432,7 +511,7 @@ func _add_neutral_rotation(I: Vector3) -> void:
 		_neutral_L = Vector3.ZERO
 		return
 	var w := axis.normalized() * (ang / t)
-	_neutral_L = body_basis * (I_OPEN * (body_basis.transposed() * w))
+	_neutral_L = body_basis * (I * (body_basis.transposed() * w))
 	ang_mom += _neutral_L
 
 func _grab_from_input() -> Array:
@@ -451,12 +530,19 @@ func _grab_from_input() -> Array:
 
 func _step_air(dt: float) -> void:
 	_since_ground += dt
+	_rail_exit_t = maxf(0.0, _rail_exit_t - dt)
 	air_t += dt
-	vel.y -= G * dt
-	vel -= vel * (0.5 * RHO * CDA_STAND * vel.length() / MASS) * dt
+	# Only the pose reads this (head spotting the landing), so a coarse
+	# refresh is enough.
+	_eta_t -= dt
+	_land_eta -= dt
+	if _eta_t <= 0.0:
+		_eta_t = 0.1
+		_land_eta = time_to_land()
+	vel = _flight_velocity(vel, dt)
 
 	var g: Array = _grab_from_input()
-	if g[0] != grab_name:
+	if g[0] != grab_name or g[1] != grab_side:
 		if grab_name != "" and grab_t > 0.2:
 			grabs.append([grab_name, grab_t])
 		grab_name = g[0]
@@ -474,9 +560,10 @@ func _step_air(dt: float) -> void:
 	var spot_t := 0.0
 	if absf(_wy) > 0.5:
 		spot_t = clampf(_rx * signf(_wy), 0.0, 1.0)
+	if absf(_wx) > 0.5:
+		spot_t = maxf(spot_t, -_ry * signf(_wx))
 	spot = move_toward(spot, spot_t, dt * 6.0)
-	var I := _inertia(tuck_s)
-	I.y *= 1.0 + 1.1 * spot
+	var I := _flight_inertia()
 
 	var tq := Vector3(_ry * AIR_TORQUE.x, -_rx * AIR_TORQUE.y, 0.0)
 	var shifty := 0.0
@@ -551,6 +638,11 @@ func _air_info() -> Dictionary:
 
 func _land(h: float) -> void:
 	var n := terrain.normal(pos.x, pos.z)
+	if vel.dot(n) > 0.0:
+		# Extending the legs can touch snow while the body is still rising.
+		pos.y = h
+		return
+	cancel_pop()
 	var up := body_basis.y
 	var tilt := rad_to_deg(up.angle_to(n))
 	var vt := vel - n * vel.dot(n)
@@ -585,6 +677,7 @@ func _land(h: float) -> void:
 		yaw = atan2(sk.x, sk.z)
 	riding_switch = sw
 	state = St.GROUND
+	_rail_exit_t = 0.0
 	ground_n = n
 	smooth_up = up
 	edge = 0.0
@@ -598,6 +691,8 @@ func _land(h: float) -> void:
 	info["impact"] = impact
 	info["switch_land"] = sw
 	if air_t > 0.3 or info.has("rail"):
+		if impact > 1.5:
+			_puff(pos + n * 0.05, impact)
 		trick_done.emit(info)
 
 
@@ -610,7 +705,7 @@ func _try_rail() -> bool:
 		var b: Vector3 = r.b
 		var d := b - a
 		var t := (pos - a).dot(d) / d.length_squared()
-		if t <= 0.01 or t >= 0.97:
+		if t < 0.0 or t > 1.0:
 			continue
 		var p := a + d * t
 		var dir := d.normalized()
@@ -619,9 +714,23 @@ func _try_rail() -> bool:
 		lat.y = 0.0
 		var vert := pos.y - p.y
 		var v_up := vel.y - dir.y * vel.dot(dir)
+		if r.kind == "box" and lat.length() < float(r.half_w) and vert < -0.18:
+			crash_reason = "box side"
+			_crash()
+			return true
+		# A rail is solid too: crossing it below the binding catches the legs.
+		# Skip the moment after a slide, while the body drops off its side.
+		if r.kind == "rail" and _rail_exit_t <= 0.0 and lat.length() < float(r.half_w) + 0.12 \
+				and vert < -0.35 and vert > -1.3:
+			crash_reason = "rail clip"
+			_crash()
+			return true
+		# A small ollie or balance loss must clear the magnet before re-entry.
+		if t <= 0.01 or t >= 0.97 or _rail_exit_t > 0.0:
+			continue
 		if OS.has_feature("debug") and lat.length() < 1.0 and debug_rails:
 			print("rail%d t=%.2f lat=%.2f vert=%.2f vup=%.2f st=%d" % [i, t, lat.length(), vert, v_up, state])
-		if lat.length() < float(r.half_w) + RAIL_MAGNET and vert > -0.35 and vert < 0.5 and v_up < 2.2:
+		if lat.length() < float(r.half_w) + RAIL_MAGNET and vert > (-0.18 if r.kind == "box" else -0.35) and vert < 0.5 and v_up < 2.2:
 			var up := body_basis.y if state == St.AIR else ground_n
 			if up.angle_to(Vector3.UP) > deg_to_rad(50.0):
 				crash_reason = "rail tilt"
@@ -632,7 +741,11 @@ func _try_rail() -> bool:
 			if fwd.length() > 0.1:
 				yaw = atan2(fwd.x, fwd.z)
 			var spin_on := air_yaw if state == St.AIR else 0.0
-			var same := not _pending_rail.is_empty() and int(_pending_rail.idx) == i
+			var feature := int(r.get("feature", i))
+			var same := not _pending_rail.is_empty() and int(_pending_rail.idx) == feature
+			cancel_pop()
+			grab_name = ""
+			spot = 0.0
 			state = St.RAIL
 			rail_i = i
 			rail_t = t
@@ -640,7 +753,7 @@ func _try_rail() -> bool:
 			if absf(rail_speed) < 1.0:
 				rail_speed = 1.0
 			_rail_dir = dir * signf(rail_speed)
-			rail_bal = randf_range(-0.04, 0.04)
+			rail_bal = _rng.randf_range(-0.04, 0.04)
 			rail_bal_v = 0.0
 			pos = p
 			vel = dir * rail_speed
@@ -652,7 +765,7 @@ func _try_rail() -> bool:
 				_pending_rail.switchups = int(_pending_rail.switchups) + 1
 				_pending_rail.rel2 = rel
 			else:
-				_pending_rail = {"idx": i, "kind": r.kind, "rel": rel, "rel2": rel, "dist": 0.0,
+				_pending_rail = {"idx": feature, "kind": r.kind, "rel": rel, "rel2": rel, "dist": 0.0,
 					"switchups": 0, "spin_on": rad_to_deg(spin_on)}
 			return true
 	return false
@@ -670,7 +783,10 @@ func _step_rail(dt: float) -> void:
 	acc -= signf(rail_speed) * ((0.05 if box else 0.035) * G + 0.5 * RHO * CDA_STAND * rail_speed * rail_speed / MASS)
 	rail_speed += acc * dt
 	rail_t += rail_speed * dt / length
-	_pending_rail.dist = float(_pending_rail.dist) + absf(rail_speed) * dt
+	var distance := absf(rail_speed) * dt
+	if (rail_t > 1.0 and not r.has("next")) or (rail_t < 0.0 and not r.has("prev")):
+		distance -= absf(rail_t - clampf(rail_t, 0.0, 1.0)) * length
+	_pending_rail.dist = float(_pending_rail.dist) + distance
 	pos = a + d * clampf(rail_t, 0.0, 1.0)
 	vel = dir * rail_speed
 	ground_n = Vector3.UP
@@ -690,7 +806,19 @@ func _step_rail(dt: float) -> void:
 		body_basis = Basis(_rail_dir, bal * 0.8) * body_basis
 		return
 	if rail_t >= 1.0 or rail_t <= 0.0:
-		_leave_rail(false)
+		var next := int(r.get("next" if rail_t >= 1.0 else "prev", -1))
+		if next < 0:
+			_leave_rail(false)
+			return
+		# Carry overshoot, balance and scoring through the joint continuously.
+		var over := (rail_t - clampf(rail_t, 0.0, 1.0)) * length
+		rail_i = next
+		var segment: Dictionary = rails[next]
+		var span: Vector3 = segment.b - segment.a
+		rail_t = (0.0 if rail_t >= 1.0 else 1.0) + over / span.length()
+		pos = segment.a + span * rail_t
+		vel = span.normalized() * rail_speed
+		_rail_dir = vel.normalized()
 
 
 func _rail_basis() -> Basis:
@@ -700,6 +828,13 @@ func _rail_basis() -> Basis:
 
 
 func _leave_rail(popped: bool) -> void:
+	_rail_exit_t = 0.16 if popped else 0.28
+	if popped:
+		_extend_t = 0.0
+		_extend_amt = 0.45 + 0.4 * _pop_power
+	_pop_power = 0.0
+	cancel_pop()
+	_neutral_L = Vector3.ZERO
 	state = St.AIR
 	body_basis = _rail_basis()
 	crouch = maxf(crouch, 0.3)
@@ -717,6 +852,8 @@ func _leave_rail(popped: bool) -> void:
 		yaw_w = -wind * SPIN_OPEN * 0.8
 	var w_body := Vector3(_ry * FLIP_OPEN * 0.6, yaw_w, 0.0)
 	ang_mom = body_basis * (I * w_body)
+	_wx = w_body.x
+	_wy = w_body.y
 	air_t = 0.0
 	air_yaw = 0.0
 	air_flip = 0.0
@@ -737,9 +874,12 @@ func _crash() -> void:
 	_pending_rail = {}
 	var w := Vector3.ZERO
 	if state == St.AIR:
-		w = body_basis * ((body_basis.transposed() * ang_mom) / _inertia(tuck_s))
+		w = body_basis * ((body_basis.transposed() * ang_mom) / _flight_inertia())
 	elif state == St.GROUND:
 		w = Vector3.UP * _ground_yaw_rate
+	# Seed the ragdoll from this contact, even between rendered frames.
+	cancel_pop()
+	update_visual()
 	_rag_init(w, vel.length())
 	state = St.RAGDOLL
 	spray.emitting = false
@@ -784,11 +924,49 @@ func _fence() -> void:
 
 func respawn(p: Vector3, new_yaw: float, spd: float, switch := false) -> void:
 	state = St.GROUND
+	_rng.seed = 2718
+	_t = 0.0
+	_idle_t = 0.0
+	side_force = 0.0
+	lat_acc = 0.0
+	skid = 0.0
+	twist = 0.0
+	crouch = 0.28
+	_ground_yaw_rate = 0.0
+	_rail_exit_t = 0.0
+	_air_weight = 0.0
+	_grab_weight = 0.0
+	_pose_grab = ""
+	_extend = 0.0
+	_extend_t = 9.0
+	_tweak = 0.0
+	_lead = 0.0
+	_wrap = 0.0
+	_head_yaw = 0.0
+	_shift = 0.0
+	_load = 0.0
+	_rail_w = 0.0
+	_pop_power = 0.0
+	spot = 0.0
+	spray.emitting = false
 	spray.position = Vector3(0, 0.05, -0.35)
 	ski_free = [false, false]
 	pos = p
 	yaw = wrapf(new_yaw + (PI if switch else 0.0), -PI, PI)
 	ground_n = terrain.normal(p.x, p.z)
+	body_basis = _ground_basis()
+	air_t = 0.0
+	air_yaw = 0.0
+	air_flip = 0.0
+	air_max_tilt = 0.0
+	_wx = 0.0
+	_wy = 0.0
+	grab_side = 0
+	grab_t = 0.0
+	grabs.clear()
+	rail_i = -1
+	rail_bal = 0.0
+	rail_bal_v = 0.0
 	var hdir := Vector3(sin(new_yaw), 0.0, cos(new_yaw))
 	vel = (hdir - ground_n * hdir.dot(ground_n)).normalized() * spd
 	riding_switch = switch
@@ -806,10 +984,12 @@ func respawn(p: Vector3, new_yaw: float, spd: float, switch := false) -> void:
 	butter_yaw = 0.0
 	wind = 0.0
 	_pending_rail = {}
-	_pop_held = false
-	pop_charge = 0.0
+	cancel_pop()
 	grab_name = ""
 	shifty_amt = 0.0
+	_previous_transform = _pose_transform()
+	_previous_focus = focus()
+	render_focus = _previous_focus
 
 
 ## World position the camera should follow.
@@ -858,6 +1038,22 @@ const RAG_NEUTRAL := {
 }
 const SKI_FRONT := 0.8
 const SKI_BACK := 0.75
+# Snow contact between the particles: [i, j, radius, friction (-1 = ski), samples]
+const RAG_SEGMENTS := [
+	[R_TIP_L, R_TAIL_L, 0.02, -1.0, [0.2, 0.4, 0.6, 0.8]],
+	[R_TIP_R, R_TAIL_R, 0.02, -1.0, [0.2, 0.4, 0.6, 0.8]],
+	[R_HAND_L, R_POLE_L, 0.02, 0.5, [0.4, 0.75]],
+	[R_HAND_R, R_POLE_R, 0.02, 0.5, [0.4, 0.75]],
+	[R_KNEE_L, R_ANK_L, 0.07, 0.32, [0.5]],
+	[R_KNEE_R, R_ANK_R, 0.07, 0.32, [0.5]],
+	[R_HIP_L, R_KNEE_L, 0.085, 0.28, [0.5]],
+	[R_HIP_R, R_KNEE_R, 0.085, 0.28, [0.5]],
+	[R_SH_L, R_EL_L, 0.06, 0.3, [0.5]],
+	[R_SH_R, R_EL_R, 0.06, 0.3, [0.5]],
+	[R_EL_L, R_HAND_L, 0.05, 0.35, [0.5]],
+	[R_EL_R, R_HAND_R, 0.05, 0.35, [0.5]],
+	[R_CHEST, R_PELVIS, 0.16, 0.26, [0.5]],
+]
 
 var rag_p := PackedVector3Array()
 var rag_prev := PackedVector3Array()
@@ -880,10 +1076,11 @@ var _puff_i := 0
 
 
 ## True once the body has settled (or tumbled long enough) to respawn.
+## A slow slide may end the crash after 4 s; a fast one plays out up to 8 s.
 func rag_finished() -> bool:
 	if state != St.RAGDOLL:
 		return false
-	return rag_t > 1.3 and (rag_asleep or rag_still_t > 0.35 or rag_t > 4.0)
+	return rag_t > 1.3 and (rag_asleep or rag_still_t > 0.35 or (rag_t > 4.0 and speed < 2.5) or rag_t > 8.0)
 
 
 ## Diagnostics: worst bone-length error (m) and worst knee hyperextension (m).
@@ -936,7 +1133,7 @@ func _rag_init(w: Vector3, severity: float) -> void:
 		var v := vel + w.cross(p - center)
 		# a startled reaction: arms fling out, head snaps back a little
 		if k == R_HAND_L or k == R_HAND_R or k == R_EL_L or k == R_EL_R:
-			v += (p - rag_p[R_CHEST]).normalized() * randf_range(1.5, 2.8) + Vector3.UP * 1.2
+			v += (p - rag_p[R_CHEST]).normalized() * _rng.randf_range(1.5, 2.8) + Vector3.UP * 1.2
 		elif k == R_HEAD:
 			v -= facing * 0.8
 		rag_prev[k] = p - v * RAG_DT
@@ -1003,7 +1200,7 @@ func _rag_init(w: Vector3, severity: float) -> void:
 	ski_free = [false, false]
 	var chance := clampf((severity - 9.0) / 10.0, 0.0, 0.85)
 	for s in 2:
-		if randf() < chance:
+		if _rng.randf() < chance:
 			_release_ski(s)
 	_ski_up = [ski_l.global_transform.basis.y, ski_r.global_transform.basis.y]
 	# Start clear of the snow without gaining speed: lift the whole body by its
@@ -1051,8 +1248,8 @@ func _release_ski(s: int) -> void:
 	# the ski kicks away from the boot with a little spin
 	var tip := R_TIP_L + s
 	var tail := R_TAIL_L + s
-	var kick := Vector3(randf_range(-1.0, 1.0), randf_range(0.8, 2.0), randf_range(-1.0, 1.0))
-	rag_prev[tip] -= (kick + Vector3(randf_range(-2, 2), 0, randf_range(-2, 2))) * RAG_DT
+	var kick := Vector3(_rng.randf_range(-1.0, 1.0), _rng.randf_range(0.8, 2.0), _rng.randf_range(-1.0, 1.0))
+	rag_prev[tip] -= (kick + Vector3(_rng.randf_range(-2, 2), 0, _rng.randf_range(-2, 2))) * RAG_DT
 	rag_prev[tail] -= kick * RAG_DT
 
 
@@ -1175,7 +1372,7 @@ func _rag_collide() -> void:
 		var v_in := p - rag_prev[k]
 		var vn := v_in.dot(n)
 		var vt := v_in - n * vn
-		var budget := pen + maxf(-vn, 0.0)
+		var budget := maxf(pen, -vn)
 		if k >= R_TIP_L and k <= R_TAIL_R:
 			# skis glide along their length and bite sideways
 			var s := (k - R_TIP_L) % 2
@@ -1200,6 +1397,9 @@ func _rag_collide() -> void:
 		if k <= R_KNEE_R and slide > _slide_v:
 			_slide_v = slide
 			_slide_pt = p
+	for seg in RAG_SEGMENTS:
+		for at: float in seg[4]:
+			_rag_segment_contact(seg[0], seg[1], at, seg[2], seg[3])
 	# keep the body inside the course nets
 	if fences_on:
 		for k in R_COUNT:
@@ -1215,6 +1415,48 @@ func _rag_collide() -> void:
 				pv.z = p.z - (p.z - pv.z) * 0.8
 				rag_prev[k] = pv
 				rag_p[k] = p
+
+
+## Contact at a point part-way along a bone, ski or pole. The correction is
+## shared between both end particles so the point itself lands on the snow,
+## with the same friction model as the particles (no bounce).
+func _rag_segment_contact(i: int, j: int, at: float, r: float, mu: float) -> void:
+	var pi := rag_p[i]
+	var pj := rag_p[j]
+	var q := pi.lerp(pj, at)
+	var h := terrain.height(q.x, q.z)
+	if q.y - h > r + 0.05:
+		return
+	var e := 0.25
+	var n := Vector3(h - terrain.height(q.x + e, q.z), e, h - terrain.height(q.x, q.z + e)).normalized()
+	var dist := (q.y - h) * n.y
+	if dist >= r:
+		return
+	var pen := r - dist
+	var wi := rag_w[i] * (1.0 - at)
+	var wj := rag_w[j] * at
+	var share := (1.0 - at) * wi + at * wj
+	if share <= 0.0:
+		return
+	var vi := pi - rag_prev[i]
+	var vj := pj - rag_prev[j]
+	var v := vi.lerp(vj, at)
+	var vn := v.dot(n)
+	var vt := v - n * vn
+	var budget := maxf(pen, -vn)
+	if mu < 0.0:
+		# a ski glides along its length and bites sideways
+		var axis := pi - pj
+		axis = (axis - n * axis.dot(n)).normalized()
+		var along := axis * vt.dot(axis)
+		vt = _fric(along, 0.06 * budget) + _fric(vt - along, 0.9 * budget)
+	else:
+		vt = _fric(vt, mu * budget)
+	var dv := vt + n * maxf(vn, 0.0) - v
+	rag_p[i] = pi + n * (pen * wi / share)
+	rag_p[j] = pj + n * (pen * wj / share)
+	rag_prev[i] = rag_p[i] - (vi + dv * (wi / share))
+	rag_prev[j] = rag_p[j] - (vj + dv * (wj / share))
 
 
 func _rag_substep() -> void:
@@ -1248,8 +1490,10 @@ func _rag_substep() -> void:
 			_solve(l[0], l[1], l[2], l[3])
 		_hinges()
 	for k in R_COUNT:
-		var h := terrain.height(rag_p[k].x, rag_p[k].z) + float(RAG_RADIUS[k]) * 0.8
+		var h := terrain.height(rag_p[k].x, rag_p[k].z) + float(RAG_RADIUS[k])
 		if rag_p[k].y < h:
+			# Position repair must not create an upward Verlet impulse.
+			rag_prev[k].y += h - rag_p[k].y
 			rag_p[k].y = h
 	# tense on impact, going limp as the body comes to rest
 	var tone := lerpf(10.0, 2.5, clampf(rag_t / 1.4, 0.0, 1.0))
@@ -1291,23 +1535,27 @@ func _puff(at: Vector3, strength: float) -> void:
 
 # =============================================================== visuals ==
 
-func update_visual(delta: float) -> void:
-	if state == St.RAGDOLL:
-		_visual_ragdoll()
-		return
+func _pose_transform() -> Transform3D:
+	if airborne:
+		return Transform3D(body_basis, pos)
+	if on_rail:
+		return Transform3D(_rail_basis(), pos)
+	var hdir := Vector3(sin(yaw), 0.0, cos(yaw))
+	var fwd := hdir.slide(smooth_up).normalized()
+	return Transform3D(Basis(smooth_up.cross(fwd).normalized(), smooth_up, fwd), pos)
+
+
+# Crouch sets COM height at takeoff. Keep all pose drivers on the same
+# fixed clock, including those used to construct the crash skeleton.
+func _advance_pose(delta: float) -> void:
 	var tilt_lean := 0.0
 	match state:
 		St.GROUND:
 			smooth_up = smooth_up.slerp(ground_n, 1.0 - exp(-14.0 * delta)).normalized()
-			var hdir := Vector3(sin(yaw), 0.0, cos(yaw))
-			var fwd := (hdir - smooth_up * hdir.dot(smooth_up)).normalized()
-			global_transform = Transform3D(Basis(smooth_up.cross(fwd).normalized(), smooth_up, fwd), pos)
 			tilt_lean = clampf(-atan2(side_force, G * ground_n.y), -1.1, 1.1)
 		St.AIR:
-			global_transform = Transform3D(body_basis, pos)
 			smooth_up = body_basis.y
 		St.RAIL:
-			global_transform = Transform3D(_rail_basis(), pos)
 			smooth_up = Vector3.UP
 	lean = lerpf(lean, tilt_lean, 1.0 - exp(-9.0 * delta))
 
@@ -1322,12 +1570,45 @@ func update_visual(delta: float) -> void:
 		crouch = lerpf(crouch, target_crouch, 1.0 - exp(-8.0 * delta))
 	compression = move_toward(compression, 0.0, delta * 2.2)
 
+	# Takeoff: legs drive straight and arms swing up over ~0.1 s (the crouch
+	# was the wind-up), then the body settles into its flight shape.
+	_extend_t += delta
+	_extend = smoothstep(0.0, 0.09, _extend_t) * (1.0 - smoothstep(0.09, 0.42, _extend_t))
+	# Shifty swings the skis; the upper body counters to keep facing the fall line.
+	_shift = lerpf(_shift, shifty_amt * 1.2 if airborne else 0.0, 1.0 - exp(-12.0 * delta))
+	# Spins: shoulders and head lead, arms wrap in; spotting opens the arms and
+	# checks the rotation. Near touchdown the head finds the landing.
+	var lead := 0.0
+	var wrap := 0.0
+	var head := 0.0
+	if airborne:
+		var check := clampf(spot, 0.0, 1.0)
+		lead = clampf(_wy * 0.11, -0.55, 0.55) * (1.0 - check) - signf(_wy) * check * 0.3
+		wrap = clampf(_wy / 5.0, -1.0, 1.0) * (1.0 - check) * (1.0 - _extend)
+		head = clampf(_wy * 0.1, -0.5, 0.5)
+		var find := maxf(check, 1.0 - smoothstep(0.25, 0.65, _land_eta))
+		if find > 0.0:
+			var vb := body_basis.transposed() * Vector3(vel.x, 0.0, vel.z)
+			if vb.length() > 0.5:
+				var travel := atan2(vb.x, vb.z)
+				head = lerpf(head, clampf(travel - lead, -1.25, 1.25), find)
+	# Riding switch, the rider looks back over the left shoulder down the hill.
+	if grounded and riding_switch and speed > 1.5:
+		head = 1.2
+		lead = 0.35
+	_lead = lerpf(_lead, lead, 1.0 - exp(-8.0 * delta))
+	_wrap = lerpf(_wrap, wrap, 1.0 - exp(-8.0 * delta))
+	_head_yaw = lerpf(_head_yaw, head, 1.0 - exp(-9.0 * delta))
+	# Loading a flip on the approach: torso pitches, arms swing.
+	_load = lerpf(_load, _ry if grounded else 0.0, 1.0 - exp(-6.0 * delta))
+	_rail_w = move_toward(_rail_w, 1.0 if on_rail else 0.0, delta * 5.0)
+
 	var tw := 0.0
 	match state:
 		St.GROUND:
-			tw = wind * 1.15
+			tw = wind * 1.15 + _lead
 		St.AIR:
-			tw = -shifty_amt * 0.9
+			tw = _lead - _shift * 0.15
 		St.RAIL:
 			var fwd2 := Vector3(sin(yaw), 0.0, cos(yaw))
 			var dir2 := Vector3(_rail_dir.x, 0.0, _rail_dir.z).normalized()
@@ -1337,9 +1618,27 @@ func update_visual(delta: float) -> void:
 			tw = clampf(rel, -1.3, 1.3) * 0.8
 	twist = lerpf(twist, tw, 1.0 - exp(-10.0 * delta))
 
+	_air_weight = move_toward(_air_weight, 1.0 if airborne else 0.0, delta * 7.5)
+	# Finish releasing the old grip before changing hands or target skis.
+	if _grab_weight <= 0.0:
+		_pose_grab = grab_name
+		_pose_side = grab_side
+	var reaching := airborne and grab_name != "" and grab_name == _pose_grab and grab_side == _pose_side
+	_grab_weight = move_toward(_grab_weight, 1.0 if reaching else 0.0, delta * (7.0 if reaching else 10.0))
+	# Once the hand has the ski, the rider pulls it into the tweak; it springs
+	# back as the grab is released.
+	_tweak = move_toward(_tweak, 1.0 if reaching and _grab_weight > 0.9 else 0.0, delta * (2.2 if reaching else 6.0))
+
+
+func update_visual(alpha := 1.0) -> void:
+	render_focus = _previous_focus.lerp(focus(), alpha)
+	if is_crashed:
+		_visual_ragdoll(alpha)
+		return
+	global_transform = _previous_transform.interpolate_with(_pose_transform(), alpha)
 	var b_ang := butter * 0.24 if state == St.GROUND else 0.0
 	var piv_pt := Vector3(0, 0, 0.75 * signf(butter)) if absf(butter) > 0.01 else Vector3.ZERO
-	var rot := Basis(Vector3(0, 0, 1), lean) * Basis(Vector3(1, 0, 0), b_ang)
+	var rot := Basis(Vector3.RIGHT, b_ang)
 	pivot.transform = Transform3D(rot, piv_pt - rot * piv_pt)
 	body.transform = Transform3D.IDENTITY
 	_pose()
@@ -1378,35 +1677,87 @@ func _seg(mi: Node3D, a: Vector3, b: Vector3, hint := Vector3.RIGHT, scale_xz :=
 
 
 func _pose() -> void:
-	var c := crouch
-	var tuck := tuck_s if state != St.AIR else 0.0
-	var air := 1.0 if state == St.AIR else 0.0
+	var air := smoothstep(0.0, 1.0, _air_weight)
+	var grip := smoothstep(0.0, 1.0, _grab_weight)
+	var tail := _pose_grab == "Tail" or _pose_grab == "Blunt"
+	var ext := smoothstep(0.0, 1.0, _extend) * _extend_amt * (1.0 - grip)
+	var c := lerpf(lerpf(crouch, -0.1, ext), 1.28, grip)
+	var tuck := tuck_s * (1.0 - air)
 	var stance := 0.12
 	var inside := clampf(lean, -1.0, 1.0) * 0.12
 	var lf := Vector3(stance, 0.0, -inside)
 	var rf := Vector3(-stance, 0.0, inside)
-	ski_l.transform = Transform3D(Basis(), lf)
-	ski_r.transform = Transform3D(Basis(), rf)
+	# Edge each ski about its own inside edge. Move the hips across the
+	# boots instead of rolling the entire stance through the snow.
+	var cant := edge * (1.0 - air) if grounded else 0.0
+	var ski_basis := Basis(Vector3.BACK, cant)
+	lf.y = absf(sin(cant)) * 0.0375
+	rf.y = lf.y
+	var lower := Basis(Vector3.UP, _shift)
+	lf = lower * lf
+	rf = lower * rf
+	# Grab tweaks: the held ski is pulled up, down or across the body.
+	var tk := smoothstep(0.0, 1.0, _tweak) * grip
+	var tweak_l := Basis()
+	var tweak_r := Basis()
+	if tk > 0.0:
+		var pitch_t := 0.0
+		var roll_t := 0.0
+		match _pose_grab:
+			"Tip": pitch_t = -0.32
+			"Japan":
+				pitch_t = -0.22
+				roll_t = 0.35
+			"Tail": pitch_t = 0.34
+			"Blunt":
+				pitch_t = 0.26
+				roll_t = -0.25
+			"Mute": roll_t = 0.4
+			"Safety": roll_t = -0.3
+			"Truck Driver": pitch_t = -0.38
+		var t := Basis(Vector3.RIGHT, pitch_t * tk) * Basis(Vector3.BACK, roll_t * tk * float(_pose_side))
+		tweak_l = t
+		tweak_r = t
+		lf.y += 0.06 * tk
+		rf.y += 0.06 * tk
+	ski_l.transform = Transform3D(lower * tweak_l * ski_basis, lf)
+	ski_r.transform = Transform3D(lower * tweak_r * ski_basis, rf)
 	boot_l.transform = ski_l.transform
 	boot_r.transform = ski_r.transform
-	var ankle_l := lf + Vector3(0, 0.2, -0.02)
-	var ankle_r := rf + Vector3(0, 0.2, -0.02)
+	var ankle_l := ski_l.transform * Vector3(0, 0.2, -0.02)
+	var ankle_r := ski_r.transform * Vector3(0, 0.2, -0.02)
 
 	var hip_h := lerpf(0.98, 0.60, minf(c, 1.0)) - maxf(c - 1.0, 0.0) * 0.4 - compression * 0.24
 	var hip_back := lerpf(0.0, -0.17, minf(c, 1.0)) + butter * 0.12
-	var hip := Vector3(-lean * 0.13, hip_h, hip_back)
-	var roll := -lean * 0.45
+	var hip := Vector3(-sin(lean) * 0.52, hip_h - 0.23 * (1.0 - cos(lean)), hip_back)
+	# Front grabs fold over the skis. Tail grabs pull the feet up under the
+	# hips and twist the upper body round to reach back, staying upright.
+	var grab_hip := Vector3(0, 0.48, -0.17)
+	var grab_pitch := 1.49
+	if _pose_grab == "Tail":
+		grab_hip = Vector3(-0.06 * _pose_side, 0.42, -0.22)
+		grab_pitch = 0.8
+	elif _pose_grab == "Blunt":
+		# Shift across the boots to reach the opposite tail without stretching.
+		grab_hip = Vector3(0.22 * _pose_side, 0.42, -0.2)
+		grab_pitch = 0.9
+	hip = hip.lerp(grab_hip, grip)
+	var roll := lean * 0.48 * (1.0 - grip)
 	var side_v := Vector3(1, 0, 0).rotated(Vector3(0, 0, 1), roll)
-	var hip_l := hip + side_v * 0.1 + Vector3(0, -0.03, 0)
-	var hip_r := hip - side_v * 0.1 + Vector3(0, -0.03, 0)
-	var knee_l := _two_bone(ankle_l, hip_l, SHIN, THIGH, Vector3(0.12, 0.0, 1.0))
-	var knee_r := _two_bone(ankle_r, hip_r, SHIN, THIGH, Vector3(-0.12, 0.0, 1.0))
+	# The pelvis turns halfway with the skis; knees track the feet.
+	var hip_side := Basis(Vector3.UP, _shift * 0.5) * side_v
+	var hip_l := hip + hip_side * 0.1 + Vector3(0, -0.03, 0)
+	var hip_r := hip - hip_side * 0.1 + Vector3(0, -0.03, 0)
+	var knee_l := _two_bone(ankle_l, hip_l, SHIN, THIGH, lower * Vector3(0.12, 0.0, 1.0))
+	var knee_r := _two_bone(ankle_r, hip_r, SHIN, THIGH, lower * Vector3(-0.12, 0.0, 1.0))
 	_seg(m.shin_l, ankle_l, knee_l)
 	_seg(m.shin_r, ankle_r, knee_r)
 	_seg(m.thigh_l, knee_l, hip_l)
 	_seg(m.thigh_r, knee_r, hip_r)
 
 	var pitch := lerpf(0.32, 1.18, minf(c, 1.0)) + maxf(c - 1.0, 0.0) * 0.5 + butter * 0.25
+	pitch += _load * 0.22 * (1.0 - air)
+	pitch = lerpf(pitch, grab_pitch, grip)
 	var spine := Vector3(0, cos(pitch), sin(pitch)).rotated(Vector3(0, 0, 1), roll)
 	var chest := hip + spine * 0.50
 	var neck := (spine + Vector3(0, 0.9, 0.25)).normalized()
@@ -1414,16 +1765,44 @@ func _pose() -> void:
 	var sh_l := chest + side_v * 0.2 - spine * 0.05
 	var sh_r := chest - side_v * 0.2 - spine * 0.05
 
-	var swing := sin(_t * 3.2) * 0.04 * (1.0 - tuck) * (1.0 - air)
+	var swing := sin((_t + _idle_t) * 3.2) * 0.04 * (1.0 - tuck) * (1.0 - air)
 	var hand_l := (hip + Vector3(0.31, 0.16, 0.40 + swing)).lerp(chest + Vector3(0.11, -0.16, 0.30), tuck)
 	var hand_r := (hip + Vector3(-0.31, 0.16, 0.40 - swing)).lerp(chest + Vector3(-0.11, -0.16, 0.30), tuck)
 	if air > 0.0:
-		var spread := 1.0 - clampf(tuck_s * 1.5, 0.0, 1.0)
-		hand_l += Vector3(0.22, 0.18, -0.05) * spread + Vector3(-0.08, -0.1, 0.1) * (1.0 - spread)
-		hand_r += Vector3(-0.22, 0.18, -0.05) * spread + Vector3(0.08, -0.1, 0.1) * (1.0 - spread)
+		var spread := maxf(spot, 1.0 - clampf(tuck_s * 1.5, 0.0, 1.0))
+		# Open flight shape: hands forward at chest height, a little wide.
+		var offset := Vector3(-0.08, -0.1, 0.1).lerp(Vector3(0.14 + spot * 0.2, 0.26 + spot * 0.08, 0.1 - spot * 0.15), spread)
+		hand_l += offset * air
+		hand_r += Vector3(-offset.x, offset.y, offset.z) * air
+		# The leading arm sweeps across the chest, the other tucks back.
+		var wl := maxf(_wrap, 0.0) * air
+		var wr := maxf(-_wrap, 0.0) * air
+		hand_r += Vector3(0.34, 0.08, 0.04) * wl + Vector3(-0.04, 0.0, -0.2) * wr
+		hand_l += Vector3(-0.34, 0.08, 0.04) * wr + Vector3(0.04, 0.0, -0.2) * wl
+	# Takeoff: arms drive up and forward with the extension.
+	hand_l += Vector3(0.05, 0.24, 0.18) * ext
+	hand_r += Vector3(-0.05, 0.24, 0.18) * ext
+	# Flip load: arms back for a backflip, forward and high for a frontflip.
+	var ld := _load * (1.0 - air)
+	hand_l += Vector3(0.0, -0.05, -0.32) * maxf(-ld, 0.0) + Vector3(0.0, 0.12, 0.14) * maxf(ld, 0.0)
+	hand_r += Vector3(0.0, -0.05, -0.32) * maxf(-ld, 0.0) + Vector3(0.0, 0.12, 0.14) * maxf(ld, 0.0)
+	# Landing: hands reach forward while the legs soak up the impact.
+	hand_l += Vector3(0.0, -0.04, 0.2) * compression
+	hand_r += Vector3(0.0, -0.04, 0.2) * compression
+	# Rails: arms out wide, see-sawing against the roll to hold balance.
+	if _rail_w > 0.0:
+		var rw := smoothstep(0.0, 1.0, _rail_w)
+		var bal := clampf(rail_bal * 1.4 + rail_bal_v * 0.12, -0.6, 0.6)
+		hand_l = hand_l.lerp(hip + Vector3(0.62, 0.46 - bal * 0.3, 0.12), rw)
+		hand_r = hand_r.lerp(hip + Vector3(-0.62, 0.46 + bal * 0.3, 0.12), rw)
 
-	# upper-body twist (wind-up / shifty / rail facing), about the hips
-	var tb := Basis(Vector3.UP, twist)
+	# Fold into the grab and turn the reaching shoulder toward the binding.
+	var reach_turn := 0.0
+	if tail:
+		reach_turn = -1.32 if _pose_grab == "Tail" else -1.6
+	elif _pose_grab == "Mute" or _pose_grab == "Japan":
+		reach_turn = 0.45
+	var tb := Basis(Vector3.UP, lerpf(twist, reach_turn * _pose_side, grip))
 	chest = hip + tb * (chest - hip)
 	head = hip + tb * (head - hip)
 	sh_l = hip + tb * (sh_l - hip)
@@ -1433,34 +1812,32 @@ func _pose() -> void:
 	spine = tb * spine
 	side_v = tb * side_v
 
-	# grabs pull a hand to a point on a ski
-	if state == St.AIR and grab_name != "":
-		var tl := lf + Vector3(0, 0.07, 0)
-		var tr := rf + Vector3(0, 0.07, 0)
-		if grab_name == "Truck Driver":
-			hand_l = tl + Vector3(0.0, 0.0, 0.45)
-			hand_r = tr + Vector3(0.0, 0.0, 0.45)
+	# Tucked in a flip, the hands pull the shins in to the chest.
+	var hug := smoothstep(0.55, 0.95, tuck_s) * smoothstep(1.5, 3.5, absf(_wx)) * air * (1.0 - grip)
+	if hug > 0.0:
+		hand_l = hand_l.lerp((knee_l + ankle_l) * 0.5 + Vector3(0.07, 0.04, 0.09), hug)
+		hand_r = hand_r.lerp((knee_r + ankle_r) * 0.5 + Vector3(-0.07, 0.04, 0.09), hug)
+	if grip > 0.0:
+		if _pose_grab == "Truck Driver":
+			hand_l = hand_l.lerp(ski_l.transform * Vector3(0, 0.07, 0.45), grip)
+			hand_r = hand_r.lerp(ski_r.transform * Vector3(0, 0.07, 0.45), grip)
 		else:
-			var own := tr if grab_side > 0 else tl
-			var other := tl if grab_side > 0 else tr
-			var tgt := own
-			match grab_name:
-				"Tip":
-					tgt = own + Vector3(0, 0, 0.5)
-				"Tail":
-					tgt = own + Vector3(0, 0, -0.45)
-				"Safety":
-					tgt = own + Vector3(0.07 * -grab_side, 0.0, 0.05)
-				"Mute":
-					tgt = other + Vector3(0.07 * -grab_side, 0.0, 0.08)
-				"Japan":
-					tgt = other + Vector3(0, 0.02, 0.35)
-				"Blunt":
-					tgt = other + Vector3(0, 0.02, -0.4)
-			if grab_side > 0:
-				hand_r = tgt
+			var cross := _pose_grab in ["Mute", "Japan", "Blunt"]
+			var held := ski_r if (_pose_side > 0) != cross else ski_l
+			var reach := 0.23
+			match _pose_grab:
+				"Tip": reach = 0.5
+				"Japan": reach = 0.35
+				"Tail", "Blunt": reach = -0.43
+			var target := held.transform * Vector3(0, 0.07, reach)
+			# The free arm opens out and up for balance and style.
+			var s := float(_pose_side)
+			if _pose_side > 0:
+				hand_r = hand_r.lerp(target, grip)
+				hand_l = hand_l.lerp(sh_l + tb * Vector3(0.4, 0.08, 0.2), grip)
 			else:
-				hand_l = tgt
+				hand_l = hand_l.lerp(target, grip)
+				hand_r = hand_r.lerp(sh_r + tb * Vector3(-0.4, 0.08, 0.2), grip)
 	hand_l = sh_l + (hand_l - sh_l).limit_length(UPPER_ARM + FOREARM - 0.01)
 	hand_r = sh_r + (hand_r - sh_r).limit_length(UPPER_ARM + FOREARM - 0.01)
 	var elbow_l := _two_bone(sh_l, hand_l, UPPER_ARM, FOREARM, Vector3(0.7, -0.4, -0.6))
@@ -1468,7 +1845,8 @@ func _pose() -> void:
 
 	_seg(m.torso, hip + spine * 0.04, chest, side_v, Vector2(1.25, 0.85))
 	_seg(m.pelvis, hip_r + Vector3(0, 0.03, 0), hip_l + Vector3(0, 0.03, 0), Vector3.UP)
-	_place_head(head, tb * Vector3(0, 0, 1), side_v)
+	var hb := Basis(spine.normalized(), _head_yaw * (1.0 - grip))
+	_place_head(head, hb * (tb * Vector3(0, 0, 1)), hb * side_v)
 	_seg(m.uarm_l, sh_l, elbow_l)
 	_seg(m.uarm_r, sh_r, elbow_r)
 	_seg(m.farm_l, elbow_l, hand_l)
@@ -1479,10 +1857,16 @@ func _pose() -> void:
 	var pd_l := Vector3(0.10, -0.70, -0.70).lerp(Vector3(0.06, 0.28, -1.0), tuck).normalized()
 	var pd_r := Vector3(-0.10, -0.70, -0.70).lerp(Vector3(-0.06, 0.28, -1.0), tuck).normalized()
 	if air > 0.0:
-		pd_l = pd_l.lerp(Vector3(0.3, -0.5, -0.8), 0.6).normalized()
-		pd_r = pd_r.lerp(Vector3(-0.3, -0.5, -0.8), 0.6).normalized()
+		# Poles angle back past the hips, tips out of the way of the skis.
+		pd_l = pd_l.lerp(Vector3(0.28, -0.42, -0.86), 0.8 * air).normalized()
+		pd_r = pd_r.lerp(Vector3(-0.28, -0.42, -0.86), 0.8 * air).normalized()
 	pd_l = tb * pd_l
 	pd_r = tb * pd_r
+	# Holding a grab, both poles stream back along the skis instead of hanging.
+	if grip > 0.0:
+		var back := (lower * Vector3(0, -0.25, -1)).normalized()
+		pd_l = pd_l.lerp((back + Vector3(0.18, 0.0, 0.0)).normalized(), grip).normalized()
+		pd_r = pd_r.lerp((back + Vector3(-0.18, 0.0, 0.0)).normalized(), grip).normalized()
 	_seg(m.pole_l, hand_l - pd_l * 0.06, hand_l + pd_l * (POLE_LEN - 0.06))
 	_seg(m.pole_r, hand_r - pd_r * 0.06, hand_r + pd_r * (POLE_LEN - 0.06))
 	_seg(m.basket_l, hand_l + pd_l * 1.0, hand_l + pd_l * 1.01)
@@ -1497,8 +1881,8 @@ func _pose() -> void:
 		"hip_l": to_body * hip_l, "hip_r": to_body * hip_r, "knee_l": to_body * knee_l,
 		"knee_r": to_body * knee_r, "ankle_l": to_body * ankle_l, "ankle_r": to_body * ankle_r,
 		"toe_l": to_body * (lf + Vector3(0, 0.03, 0.8)), "toe_r": to_body * (rf + Vector3(0, 0.03, 0.8)),
-		"tip_l": lf + Vector3(0, 0.03, SKI_FRONT), "tip_r": rf + Vector3(0, 0.03, SKI_FRONT),
-		"tail_l": lf + Vector3(0, 0.03, -SKI_BACK), "tail_r": rf + Vector3(0, 0.03, -SKI_BACK),
+		"tip_l": ski_l.transform * Vector3(0, 0.03, SKI_FRONT), "tip_r": ski_r.transform * Vector3(0, 0.03, SKI_FRONT),
+		"tail_l": ski_l.transform * Vector3(0, 0.03, -SKI_BACK), "tail_r": ski_r.transform * Vector3(0, 0.03, -SKI_BACK),
 		"pole_l": hand_l + pd_l * (POLE_LEN - 0.06), "pole_r": hand_r + pd_r * (POLE_LEN - 0.06),
 	}
 
@@ -1513,14 +1897,14 @@ func _place_head(head: Vector3, facing: Vector3, side_v: Vector3) -> void:
 	m.strap.transform = Transform3D(basis, head + basis * Vector3(0, 0.025, -0.005))
 
 
-func _visual_ragdoll() -> void:
+func _visual_ragdoll(alpha: float) -> void:
 	# The ragdoll lives in world space; this node sits at the origin with
 	# identity pivot/body so part transforms are world transforms. Positions
 	# are interpolated between fixed physics steps for smooth motion.
 	global_transform = Transform3D.IDENTITY
 	pivot.transform = Transform3D.IDENTITY
 	body.transform = Transform3D.IDENTITY
-	var a := clampf(rag_acc / RAG_DT, 0.0, 1.0)
+	var a := clampf(rag_acc / RAG_DT + alpha * 0.5, 0.0, 1.0)
 	var p := PackedVector3Array()
 	p.resize(R_COUNT)
 	for k in R_COUNT:
@@ -1737,6 +2121,10 @@ func _build_model() -> void:
 	for key in m:
 		(m[key] as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 
+	# The rider and its snow effects live on render layer 2, which the dye-line
+	# decals on the snow ignore.
+	_set_layers(self)
+
 	spray = _make_particles(false)
 	add_child(spray)
 	spray.position = Vector3(0, 0.05, -0.35)
@@ -1745,8 +2133,11 @@ func _build_model() -> void:
 	_thin(burst, 0.55)
 	add_child(burst)
 	burst.top_level = true
+	for p: VisualInstance3D in [spray, burst]:
+		p.layers = 2
 	for i in 4:
 		var pf := _make_particles(true)
+		pf.layers = 2
 		pf.amount = 18
 		pf.lifetime = 0.9
 		_thin(pf, 0.5)
@@ -1754,6 +2145,13 @@ func _build_model() -> void:
 		add_child(pf)
 		pf.top_level = true
 		_puffs.append(pf)
+
+
+func _set_layers(n: Node) -> void:
+	for c in n.get_children():
+		if c is VisualInstance3D:
+			(c as VisualInstance3D).layers = 2
+		_set_layers(c)
 
 
 ## Lower a particle system's opacity so the body stays readable through it.

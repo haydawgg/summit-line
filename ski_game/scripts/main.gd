@@ -12,6 +12,7 @@ const SAVE_PATH := "user://summit_line.cfg"
 const COMBO_WINDOW := 2.6
 const SPAWN_SPEEDS := [0.0, 4.0, 8.0, 12.0, 16.0]
 const ASSIST_NAMES := ["PRO", "NORMAL", "EASY"]
+const QUALITY_NAMES := ["LOW", "MEDIUM", "HIGH"]
 
 var terrain: Terrain
 var skier: Skier
@@ -24,6 +25,7 @@ var sun: DirectionalLight3D
 var env: Environment
 var world: Node3D
 var noise_tex: NoiseTexture2D
+var cloud_tex: NoiseTexture2D
 var snow_mat: ShaderMaterial
 var tree_mat: ShaderMaterial
 var trail_mat: ShaderMaterial
@@ -59,6 +61,7 @@ var marker_yaw := 0.0
 var spawn_i := 2
 var spawn_switch := false
 var assist := 1
+var quality := 2
 var _switching := false
 
 # automation (screenshots / tests)
@@ -73,11 +76,14 @@ var quit_at := -1.0
 var start_z_override := -99999.0
 var fps_log := false
 var game_t := 0.0
+var _accumulator := 0.0
 var _fps_t := 0.0
 var _taking_shot := false
 var _orbit_override := -999.0
 var _debug_rails := false
 var _camview: Array = []
+var _film := ""
+var _quality_override := -1
 
 
 func _ready() -> void:
@@ -91,6 +97,9 @@ func _ready() -> void:
 	snow_mat.set_shader_parameter("normal_fine", _noise_tex(0.05, 3, 512, true, 8))
 	snow_mat.set_shader_parameter("normal_mid", _noise_tex(0.01, 4, 512, true, 9))
 	snow_mat.set_shader_parameter("course_len", Terrain.COURSE_LEN)
+	snow_mat.set_shader_parameter("cloud_tex", cloud_tex)
+	snow_mat.set_shader_parameter("sun_dir", sun.global_transform.basis.z)
+	snow_mat.set_shader_parameter("cloud_shadow", 0.55)
 	tree_mat = ShaderMaterial.new()
 	tree_mat.shader = load("res://shaders/tree.gdshader")
 	tree_mat.set_shader_parameter("noise_tex", noise_tex)
@@ -114,6 +123,7 @@ func _ready() -> void:
 	cam.target = skier
 	add_child(cam)
 	cam.current = true
+	cam.add_child(_make_dust())
 	hud = Hud.new()
 	add_child(hud)
 	hud.set_assist(ASSIST_NAMES[assist])
@@ -122,6 +132,9 @@ func _ready() -> void:
 
 	_build_world(mode)
 	_load_best()
+	if _quality_override >= 0:
+		quality = _quality_override
+	_apply_quality()
 	_reset_run()
 	_enter_title()
 	if autopilot:
@@ -176,11 +189,23 @@ func _parse_args() -> void:
 				_orbit_override = float(val)
 			"fpslog":
 				fps_log = true
+			"film":
+				# Track the rider from a fixed side (side/front/back/quarter) for
+				# animation review; the HUD is hidden.
+				_film = val
+			"shotevery":
+				var f := val.split(",")
+				var t := float(f[0])
+				while t <= float(f[1]) + 0.0001:
+					shots.append(t)
+					t += float(f[2])
 			"camview":
 				var f := val.split(",")
 				_camview = [Vector3(float(f[0]), float(f[1]), float(f[2])), Vector3(float(f[3]), float(f[4]), float(f[5]))]
 			"debugrails":
 				_debug_rails = true
+			"quality":
+				_quality_override = clampi(int(val), 0, QUALITY_NAMES.size() - 1)
 
 
 func _setup_input() -> void:
@@ -204,6 +229,8 @@ func _setup_input() -> void:
 	_action("stance", [KEY_Z], [JOY_BUTTON_DPAD_DOWN], [])
 	_action("assist", [KEY_F4], [JOY_BUTTON_DPAD_UP], [])
 	_action("overlay", [KEY_F1], [], [])
+	_action("speed_blur", [KEY_F2], [], [])
+	_action("quality", [KEY_F3], [], [])
 	_action("restart", [KEY_BACKSPACE], [JOY_BUTTON_BACK], [])
 	_action("start", [KEY_SPACE, KEY_ENTER], [JOY_BUTTON_A, JOY_BUTTON_START], [])
 	_action("mode_switch", [KEY_LEFT, KEY_RIGHT, KEY_TAB], [JOY_BUTTON_DPAD_LEFT, JOY_BUTTON_DPAD_RIGHT, JOY_BUTTON_LEFT_SHOULDER, JOY_BUTTON_RIGHT_SHOULDER], [])
@@ -229,6 +256,38 @@ func _action(name: String, keys: Array, buttons: Array, axes: Array) -> void:
 		InputMap.action_add_event(name, e)
 
 
+## Ice crystals drifting around the camera (they stay put in the world, so
+## the rider streams through them).
+func _make_dust() -> GPUParticles3D:
+	var p := GPUParticles3D.new()
+	p.name = "DiamondDust"
+	p.amount = 900
+	p.lifetime = 6.0
+	p.preprocess = 6.0
+	p.local_coords = false
+	p.position = Vector3(0, 0, -9)
+	p.visibility_aabb = AABB(Vector3(-40, -20, -40), Vector3(80, 40, 80))
+	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var pm := ParticleProcessMaterial.new()
+	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+	pm.emission_box_extents = Vector3(16, 7, 16)
+	pm.direction = Vector3(1, -0.1, 0.4)
+	pm.spread = 50.0
+	pm.initial_velocity_min = 0.2
+	pm.initial_velocity_max = 0.9
+	pm.gravity = Vector3(0.25, -0.12, 0.08)
+	pm.scale_min = 0.6
+	pm.scale_max = 1.3
+	p.process_material = pm
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.04, 0.04)
+	var sm := ShaderMaterial.new()
+	sm.shader = load("res://shaders/dust.gdshader")
+	quad.material = sm
+	p.draw_pass_1 = quad
+	return p
+
+
 func _noise_tex(freq: float, octaves: int, size: int, as_normal: bool, seed_v: int) -> NoiseTexture2D:
 	var n := FastNoiseLite.new()
 	n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
@@ -252,12 +311,13 @@ func _setup_environment() -> void:
 	var sky := Sky.new()
 	var sky_mat := ShaderMaterial.new()
 	sky_mat.shader = load("res://shaders/sky.gdshader")
-	sky_mat.set_shader_parameter("cloud_tex", _noise_tex(0.006, 6, 1024, false, 21))
+	cloud_tex = _noise_tex(0.006, 6, 1024, false, 21)
+	sky_mat.set_shader_parameter("cloud_tex", cloud_tex)
 	sky.sky_material = sky_mat
 	sky.radiance_size = Sky.RADIANCE_SIZE_256
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 1.0
+	env.ambient_light_energy = 0.8
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	env.tonemap_exposure = 1.0
@@ -271,21 +331,31 @@ func _setup_environment() -> void:
 	env.glow_hdr_threshold = 1.2
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.66, 0.75, 0.88)
-	env.fog_density = 0.00032
-	env.fog_sun_scatter = 0.25
-	env.fog_aerial_perspective = 0.7
+	env.fog_light_color = Color(0.62, 0.73, 0.9)
+	env.fog_density = 0.0002
+	env.fog_sun_scatter = 0.3
+	env.fog_aerial_perspective = 0.9
 	env.fog_sky_affect = 0.0
 	env.adjustment_enabled = true
-	env.adjustment_saturation = 1.1
-	env.adjustment_contrast = 1.04
+	env.adjustment_saturation = 1.12
+	env.adjustment_contrast = 1.03
+	# Gentle split tone: cooler shadows, warmer highlights.
+	var grade := Gradient.new()
+	grade.set_color(0, Color(0.0, 0.0, 0.0))
+	grade.set_color(1, Color(1.0, 1.0, 1.0))
+	grade.add_point(0.25, Color(0.236, 0.25, 0.272))
+	grade.add_point(0.75, Color(0.762, 0.75, 0.732))
+	var lut := GradientTexture1D.new()
+	lut.gradient = grade
+	lut.width = 256
+	env.adjustment_color_correction = lut
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
 
 	sun = DirectionalLight3D.new()
-	sun.light_color = Color(1.0, 0.95, 0.87)
-	sun.light_energy = 1.45
+	sun.light_color = Color(1.0, 0.93, 0.82)
+	sun.light_energy = 1.6
 	sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	sun.directional_shadow_max_distance = 360.0
@@ -297,7 +367,7 @@ func _setup_environment() -> void:
 	sun.shadow_normal_bias = 1.2
 	sun.shadow_blur = 1.2
 	sun.light_angular_distance = 0.6
-	sun.rotation_degrees = Vector3(-30.0, 132.0, 0.0)
+	sun.rotation_degrees = Vector3(-35.0, 150.0, 0.0)
 	add_child(sun)
 
 
@@ -332,6 +402,7 @@ func _build_world(m: int) -> void:
 # ------------------------------------------------------------ game flow --
 
 func _reset_run() -> void:
+	_accumulator = 0.0
 	race_time = 0.0
 	penalty = 0.0
 	bonus = 0.0
@@ -351,7 +422,7 @@ func _reset_run() -> void:
 	checkpoint_z = START_Z
 	skier.controls = false
 	skier.respawn(terrain.course_point(START_Z, 0.0), 0.0, 0.0)
-	skier.update_visual(1.0)
+	skier.update_visual()
 	trails.clear_all()
 	hud.hide_finish()
 	hud.combo(0, 0)
@@ -365,7 +436,7 @@ func _enter_title() -> void:
 	cam.frame_offset = -1.9 if _orbit_override < -100.0 else 0.0
 	cam.orbit_angle = 2.2 if _orbit_override < -100.0 else _orbit_override
 	cam.orbit_dist = 6.5 if _orbit_override < -100.0 else 3.2
-	cam.global_position = skier.pos + Vector3(sin(cam.orbit_angle), 0.3, cos(cam.orbit_angle)) * cam.orbit_dist
+	cam.snap()
 
 
 func _switch_mode() -> void:
@@ -397,8 +468,9 @@ func _start_countdown() -> void:
 func _go() -> void:
 	state = State.RACE
 	skier.controls = true
-	var f := Vector3(sin(skier.yaw), 0, cos(skier.yaw))
-	skier.vel = f * (3.5 if mode == Mode.RACE else float(SPAWN_SPEEDS[spawn_i]) + 2.0)
+	if start_z_override <= -9999.0:
+		var spd := 3.5 if mode == Mode.RACE else float(SPAWN_SPEEDS[spawn_i]) + 2.0
+		skier.respawn(skier.pos, skier.yaw, spd)
 	hud.countdown("GO" if mode == Mode.RACE else "DROP IN")
 	sfx.play("go", -4.0)
 
@@ -407,14 +479,14 @@ func _finish() -> void:
 	state = State.FINISHED
 	skier.controls = false
 	skier.auto_brake = true
+	skier.cancel_pop()
 	if mode == Mode.RACE:
 		var final_t := race_time + penalty - bonus
 		var record := best_time < 0.0 or final_t < best_time
 		var prev_best := best_time
 		if record:
 			best_time = final_t
-			if not autopilot:
-				_save_best()
+			_save_config()
 		hud.show_finish(race_time, penalty, bonus, final_t, prev_best, record, gates_passed, course.gates.size(), top_speed)
 	else:
 		_bank_combo()
@@ -422,8 +494,7 @@ func _finish() -> void:
 		var prev := best_score
 		if record:
 			best_score = score
-			if not autopilot:
-				_save_best()
+			_save_config()
 		hud.show_park_finish(score, prev, record, best_trick, best_trick_pts)
 	sfx.play("finish", -3.0)
 	hud.flash(0.25)
@@ -443,6 +514,7 @@ func _respawn() -> void:
 	skier.controls = state == State.RACE
 	trails.break_tracks()
 	cam.snap()
+	hud.flash(0.32)
 
 
 func _set_marker() -> void:
@@ -544,6 +616,17 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("overlay"):
 		hud.toggle_overlay()
 		return
+	if event.is_action_pressed("speed_blur"):
+		hud.blur_enabled = not hud.blur_enabled
+		hud.message("SPEED BLUR " + ("ON" if hud.blur_enabled else "OFF"))
+		_save_config()
+		return
+	if event.is_action_pressed("quality"):
+		quality = (quality + 2) % QUALITY_NAMES.size()
+		_apply_quality()
+		hud.message("GRAPHICS: " + QUALITY_NAMES[quality], Color(0.6, 0.85, 1.0), 1.2)
+		_save_config()
+		return
 	if event.is_action_pressed("assist"):
 		assist = (assist + 2) % 3
 		skier.assist = assist
@@ -588,13 +671,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		_start_countdown()
 
 
-func _process(delta: float) -> void:
+func _tick(delta: float) -> void:
 	game_t += delta
-	if paused:
-		return
-	delta = minf(delta, 0.05)
-	_read_controls()
-
 	match state:
 		State.COUNTDOWN:
 			count_t -= delta
@@ -606,8 +684,6 @@ func _process(delta: float) -> void:
 					count_t = 0.75
 				else:
 					_go()
-		State.RACE:
-			race_time += delta
 		State.FINISHED:
 			if orbit_t > 0.0:
 				orbit_t -= delta
@@ -616,14 +692,35 @@ func _process(delta: float) -> void:
 					cam.orbit_angle = atan2(cam.global_position.x - skier.pos.x, cam.global_position.z - skier.pos.z)
 					cam.orbit_dist = 7.0
 
+	if state == State.RACE:
+		race_time += delta
 	if state == State.RACE or state == State.FINISHED:
-		var steps := clampi(ceili(delta / SUBSTEP), 1, 16)
-		var dt := delta / steps
-		for i in steps:
-			skier.step(dt)
-	_race_logic(delta)
-	skier.update_visual(delta)
+		_read_controls()
+		var previous := skier.pos
+		skier.step(delta)
+		_race_logic(delta, previous)
+	else:
+		skier.idle(delta)
+	if mode == Mode.PARK and combo_t > 0.0 and skier.grounded:
+		combo_t -= delta
+		if combo_t <= 0.0:
+			_bank_combo()
+			hud.combo(0, 0)
+
+
+func _process(delta: float) -> void:
+	if paused:
+		return
+	# Bound catch-up after loading or a stall, retaining fractional ticks.
+	delta = minf(delta, 0.1)
+	_accumulator += delta
+	while _accumulator + 1e-10 >= SUBSTEP:
+		_accumulator -= SUBSTEP
+		_tick(SUBSTEP)
+	skier.update_visual(clampf(_accumulator / SUBSTEP, 0.0, 1.0))
 	_update_trails()
+	if _film != "":
+		_film_camera()
 	if not _camview.is_empty():
 		cam.mode = ChaseCam.Mode.FIXED
 		var a: Vector3 = _camview[0]
@@ -633,11 +730,6 @@ func _process(delta: float) -> void:
 		hud.show_title(false, true)
 	cam.update_cam(delta)
 
-	if mode == Mode.PARK and combo_t > 0.0 and skier.grounded:
-		combo_t -= delta
-		if combo_t <= 0.0:
-			_bank_combo()
-			hud.combo(0, 0)
 	var end_z := Terrain.PARK_END if mode == Mode.PARK else Terrain.COURSE_LEN
 	hud.update_race(race_time, penalty, bonus, skier.speed * 3.6, gates_passed, gates_missed,
 			course.gates.size(), clampf(skier.pos.z / end_z, 0.0, 1.0), delta)
@@ -645,6 +737,22 @@ func _process(delta: float) -> void:
 	hud.update_overlay(skier)
 	sfx.update(skier.speed, skier.grounded, skier.skid, skier.lat_acc, skier.is_crashed)
 	_automation()
+
+
+func _film_camera() -> void:
+	cam.mode = ChaseCam.Mode.FIXED
+	hud.visible = false
+	var f := skier.render_focus
+	var fwd := terrain.course_dir(skier.pos.z)
+	var side := Vector3.UP.cross(fwd).normalized()
+	var off := Vector3.ZERO
+	match _film:
+		"side": off = side * 6.5 + Vector3.UP * 0.5
+		"front": off = fwd * 7.0 + Vector3.UP * 0.8
+		"back": off = -fwd * 7.0 + Vector3.UP * 1.4
+		"quarter": off = (fwd + side).normalized() * 6.5 + Vector3.UP * 1.0
+	cam.fixed_from = f + off
+	cam.fixed_to = f
 
 
 func _read_controls() -> void:
@@ -662,16 +770,25 @@ func _read_controls() -> void:
 	skier.in_grab_r = Input.is_action_pressed("grab_r")
 
 
-func _race_logic(delta: float) -> void:
+func _race_logic(delta: float, previous: Vector3) -> void:
 	if state == State.RACE:
 		top_speed = maxf(top_speed, skier.speed * 3.6)
 	if state == State.RACE and not skier.is_crashed:
 		var z := skier.pos.z
 		if mode == Mode.RACE:
-			while next_gate < course.gates.size() and z >= float(course.gates[next_gate].z):
+			while next_gate < course.gates.size():
 				var g: Dictionary = course.gates[next_gate]
-				var d := skier.pos.x - terrain.center_x(g.z)
-				if absf(d - float(g.d)) <= Course.GATE_HALF + 0.35:
+				# Test the actual line between the poles, including its slant.
+				var along: Vector3 = g.forward
+				var offset: Vector3 = skier.pos - g.center
+				var past := offset.dot(along)
+				if past < 0.0:
+					break
+				var travel := skier.pos - previous
+				var advance := travel.dot(along)
+				if advance > 0.0:
+					offset -= travel * clampf(past / advance, 0.0, 1.0)
+				if absf(offset.dot(Vector3.UP.cross(along))) <= Course.GATE_HALF + 0.35:
 					gates_passed += 1
 					sfx.play("gate", -2.0, randf_range(0.9, 1.15))
 				else:
@@ -686,7 +803,7 @@ func _race_logic(delta: float) -> void:
 		else:
 			if skier.grounded and z > checkpoint_z + 80.0:
 				checkpoint_z = z - 30.0
-			if z >= Terrain.PARK_END:
+			if z >= Terrain.PARK_END and skier.grounded:
 				_finish()
 	if respawn_t > 0.0:
 		respawn_t -= delta
@@ -812,12 +929,24 @@ func _autopilot_air() -> void:
 		elif absf(rates.y) > need_s * 1.03 or rem_s < 0.3:
 			skier.in_rx = dir
 	skier.in_tuck = tuck
+	if auto_trick.has("shifty") and skier.air_t > 0.15 and t_rem > 0.35:
+		var dir := float(auto_trick.shifty)
+		skier.in_lx = dir
+		skier.in_rx = -dir
 	var g := String(auto_trick.get("grab", ""))
 	if g != "" and skier.air_t > 0.2 and t_rem > float(auto_trick.get("grabrelease", "0.45")):
-		skier.in_grab_r = g.contains("r")
-		skier.in_grab_l = g.contains("l")
-		if g.contains("tip"):
+		# The first letters pick the hand: r, l, or lr for both.
+		var both := g.begins_with("lr") or g.begins_with("rl")
+		skier.in_grab_r = both or g.begins_with("r")
+		skier.in_grab_l = both or g.begins_with("l")
+		# e.g. rtip, rtail, rmute, rjapan, rblunt, r (safety), lr (truck driver)
+		var side := 1.0 if g.begins_with("r") else -1.0
+		if g.contains("tip") or g.contains("japan"):
 			skier.in_ly = 1.0
+		if g.contains("tail") or g.contains("blunt"):
+			skier.in_ly = -1.0
+		if g.contains("mute") or g.contains("japan") or g.contains("blunt"):
+			skier.in_lx = -side
 
 
 func _next_feature() -> Dictionary:
@@ -834,7 +963,9 @@ func _next_feature() -> Dictionary:
 func _automation() -> void:
 	if fps_log and game_t - _fps_t >= 1.0:
 		_fps_t = game_t
-		print("t=%.0f z=%.0f fps=%d" % [game_t, skier.pos.z, Engine.get_frames_per_second()])
+		print("t=%.0f z=%.0f fps=%d prims=%d draws=%d" % [game_t, skier.pos.z, Engine.get_frames_per_second(),
+			RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME),
+			RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)])
 	if shots.size() > 0 and game_t >= float(shots[0]) and not _taking_shot:
 		shots.pop_front()
 		_take_shot()
@@ -853,6 +984,22 @@ func _take_shot() -> void:
 	_taking_shot = false
 
 
+## Rendering cost presets (F3). HIGH matches project.godot.
+func _apply_quality() -> void:
+	var vp := get_viewport()
+	vp.msaa_3d = Viewport.MSAA_2X if quality == 2 else Viewport.MSAA_DISABLED
+	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED if quality == 2 else Viewport.SCREEN_SPACE_AA_FXAA
+	env.ssao_enabled = quality > 0
+	env.glow_enabled = quality > 0
+	RenderingServer.directional_shadow_atlas_set_size(4096 if quality == 2 else 2048, true)
+	RenderingServer.directional_soft_shadow_filter_set_quality(
+			[RenderingServer.SHADOW_QUALITY_SOFT_VERY_LOW, RenderingServer.SHADOW_QUALITY_SOFT_LOW,
+			RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM][quality])
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if quality == 0 \
+			else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.directional_shadow_max_distance = [200.0, 300.0, 360.0][quality]
+
+
 # ----------------------------------------------------------------- save --
 
 func _load_best() -> void:
@@ -860,10 +1007,18 @@ func _load_best() -> void:
 	if cf.load(SAVE_PATH) == OK:
 		best_time = cf.get_value("race", "best", -1.0)
 		best_score = cf.get_value("park", "best", 0)
+		quality = clampi(cf.get_value("settings", "quality", quality), 0, QUALITY_NAMES.size() - 1)
+		hud.blur_enabled = cf.get_value("settings", "speed_blur", hud.blur_enabled)
 
 
-func _save_best() -> void:
+## Merge into the existing file so settings and records never erase each other.
+func _save_config() -> void:
+	if autopilot:
+		return
 	var cf := ConfigFile.new()
+	cf.load(SAVE_PATH)
 	cf.set_value("race", "best", best_time)
 	cf.set_value("park", "best", best_score)
+	cf.set_value("settings", "quality", quality)
+	cf.set_value("settings", "speed_blur", hud.blur_enabled)
 	cf.save(SAVE_PATH)

@@ -13,7 +13,7 @@ A physics-driven alpine ski game made in **Godot 4.8**: a giant-slalom race and 
 - **Freestyle park.** S/M/L/XL kickers with real table, knuckle and landing geometry, plus boxes, rails and a kink rail with balance. Tricks are recognized from the motion: spins, flips, corks, rodeos and mistys, grabs, shiftys, slides and butters, with combo scoring.
 - **Giant slalom.** 36 gates, 4 jumps, gate penalties and trick time bonuses.
 - **Ragdoll crashes.** A mass-weighted position-based ragdoll with joint limits, snow friction, poles hanging from their straps, and skis that release on big crashes.
-- **Visuals.** Custom snow shader (corduroy, sparkle, rock strata), a procedural forest of about 22k trees, a cloud sky, ski tracks, snow spray and atmospheric haze.
+- **Visuals.** Warped-ridge mountains with layered rock, snow held in gullies and on ledges, and drifting cloud shadows; a groomed piste with corduroy and sparkle; about 22k snow-laden conifers with four detail levels; diamond dust in the air; a cloud sky, ski tracks, snow spray, blue aerial haze and a split-tone grade. Terrain and forest use distance-based detail levels, and F3 switches graphics presets.
 - **Synthesized audio.** Wind, ski-on-snow, impacts and UI sounds.
 
 ## Running it
@@ -43,6 +43,8 @@ A gamepad is recommended.
 | D-pad ← → / ↓ / ↑ | [ ] / Z / F4 | Spawn speed / switch stance / landing assist |
 | LB / RB on title | ← → / Tab | Change mode |
 | | F1 | Input overlay |
+| | F2 | Toggle speed blur |
+| | F3 | Graphics quality (high / medium / low, saved) |
 | | F11 | Fullscreen |
 
 ## Project layout
@@ -57,6 +59,16 @@ ski_game/
             forest.gd, ski_trails.gd, chase_camera.gd, hud.gd, sfx.gd
   shaders/  snow, tree, sky, trail, net, flag
 ```
+
+## Regression checks
+
+After importing the project in Godot 4.8, run the headless checks from the repository root.
+
+```
+engine/Godot_v4.8-stable_win64_console.exe --headless --path ski_game --script res://tests/regression.gd
+```
+
+The checks replay the first park jump at 60, 75 and 144 Hz against the same 240 Hz simulation. They also cover pop charging, grab contact, kink rails, box and rail impacts, ragdoll ground contact along limbs, skis and poles, graphics presets, and that exactly one terrain detail level is drawn per tile with full detail under the skier.
 
 ## Credits
 

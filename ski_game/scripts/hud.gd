@@ -1,27 +1,32 @@
 class_name Hud
 extends CanvasLayer
 
-const POST_SHADER := """
+# A blended overlay handles vignette and flash without copying the screen.
+const OVERLAY_SHADER := """
 shader_type canvas_item;
-uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap;
-uniform float speed_fx = 0.0;
 uniform float flash = 0.0;
 void fragment() {
-	vec2 uv = SCREEN_UV;
-	vec2 c = uv - 0.5;
+	float r = length((SCREEN_UV - 0.5) * vec2(1.5, 1.0));
+	float alpha = mix(0.26 * smoothstep(0.3, 1.1, r), 1.0, flash);
+	COLOR = vec4(vec3(flash / max(alpha, 0.0001)), alpha);
+}
+"""
+
+const BLUR_SHADER := """
+shader_type canvas_item;
+uniform sampler2D screen_tex : hint_screen_texture, filter_linear;
+uniform float speed_fx = 0.0;
+void fragment() {
+	vec2 c = SCREEN_UV - 0.5;
 	float r = length(c * vec2(1.5, 1.0));
-	vec3 col = texture(screen_tex, uv).rgb;
-	if (speed_fx > 0.001) {
-		float m = smoothstep(0.22, 0.9, r) * speed_fx;
-		vec3 acc = col;
+	float m = smoothstep(0.22, 0.9, r) * speed_fx;
+	vec3 col = textureLod(screen_tex, SCREEN_UV, 0.0).rgb;
+	if (m > 0.001) {
 		for (int i = 1; i <= 7; i++) {
-			acc += texture(screen_tex, uv - c * (float(i) * 0.006 * m)).rgb;
+			col += textureLod(screen_tex, SCREEN_UV - c * (float(i) * 0.006 * m), 0.0).rgb;
 		}
-		col = acc / 8.0;
+		col /= 8.0;
 	}
-	float vig = smoothstep(1.1, 0.3, r);
-	col *= mix(0.74, 1.0, vig);
-	col = mix(col, vec3(1.0), flash);
 	COLOR = vec4(col, 1.0);
 }
 """
@@ -69,6 +74,8 @@ var font_bold: SystemFont
 var font_reg: SystemFont
 
 var post: ColorRect
+var blur: ColorRect
+var blur_enabled := true
 var race_box: Control
 var park_box: Control
 var time_label: Label
@@ -89,6 +96,7 @@ var trick_pts: Label
 var trick_t := 0.0
 var msg_label: Label
 var msg_t := 0.0
+var _msg_dur := 1.0
 var count_label: Label
 var count_t := 0.0
 var title_box: Control
@@ -106,21 +114,27 @@ var _park := false
 var _pad_on := true
 
 
+func _screen_effect(code: String) -> ColorRect:
+	var rect := ColorRect.new()
+	rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sm := ShaderMaterial.new()
+	sm.shader = Shader.new()
+	sm.shader.code = code
+	rect.material = sm
+	add_child(rect)
+	return rect
+
+
 func _ready() -> void:
 	layer = 1
 	font_black = _font(900)
 	font_bold = _font(700)
 	font_reg = _font(400)
 
-	post = ColorRect.new()
-	post.set_anchors_preset(Control.PRESET_FULL_RECT)
-	post.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var sh := Shader.new()
-	sh.code = POST_SHADER
-	var sm := ShaderMaterial.new()
-	sm.shader = sh
-	post.material = sm
-	add_child(post)
+	blur = _screen_effect(BLUR_SHADER)
+	blur.visible = false
+	post = _screen_effect(OVERLAY_SHADER)
 
 	race_box = _full()
 	add_child(race_box)
@@ -134,10 +148,10 @@ func _ready() -> void:
 	_place(sub_label, Control.PRESET_TOP_WIDE, 0, 96, 0, 130)
 	race_box.add_child(sub_label)
 	gates_label = _label("", 22, font_bold, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
-	_place(gates_label, Control.PRESET_BOTTOM_LEFT, 44, -236, 460, -206)
+	_place(gates_label, Control.PRESET_BOTTOM_LEFT, 44, -254, 460, -224)
 	race_box.add_child(gates_label)
 	miss_label = _label("", 18, font_bold, Color(1.0, 0.45, 0.4), HORIZONTAL_ALIGNMENT_LEFT)
-	_place(miss_label, Control.PRESET_BOTTOM_LEFT, 44, -206, 460, -180)
+	_place(miss_label, Control.PRESET_BOTTOM_LEFT, 44, -224, 460, -198)
 	race_box.add_child(miss_label)
 
 	score_label = _label("0", 54, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
@@ -154,7 +168,7 @@ func _ready() -> void:
 	combo_bar.offset_bottom = 135
 	park_box.add_child(combo_bar)
 	park_info = _label("", 17, font_bold, Color(1, 1, 1, 0.8), HORIZONTAL_ALIGNMENT_LEFT)
-	_place(park_info, Control.PRESET_BOTTOM_LEFT, 44, -206, 700, -176)
+	_place(park_info, Control.PRESET_BOTTOM_LEFT, 44, -224, 700, -194)
 	park_box.add_child(park_info)
 
 	progress_bg = ColorRect.new()
@@ -183,15 +197,15 @@ func _ready() -> void:
 
 	trick_label = _label("", 34, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
 	trick_label.anchor_right = 1.0
-	trick_label.anchor_top = 0.62
-	trick_label.anchor_bottom = 0.62
+	trick_label.anchor_top = 0.72
+	trick_label.anchor_bottom = 0.72
 	trick_label.offset_bottom = 50
 	trick_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	add_child(trick_label)
 	trick_pts = _label("", 24, font_bold, Color(1.0, 0.85, 0.3), HORIZONTAL_ALIGNMENT_CENTER)
 	trick_pts.anchor_right = 1.0
-	trick_pts.anchor_top = 0.62
-	trick_pts.anchor_bottom = 0.62
+	trick_pts.anchor_top = 0.72
+	trick_pts.anchor_bottom = 0.72
 	trick_pts.offset_top = 48
 	trick_pts.offset_bottom = 84
 	add_child(trick_pts)
@@ -322,7 +336,7 @@ func _build_title() -> void:
 	var sp2 := Control.new()
 	sp2.custom_minimum_size = Vector2(0, 8)
 	v.add_child(sp2)
-	v.add_child(_label("Keyboard: WASD legs · arrows upper body · Space pop · Shift tuck · Q/E grab · X stop · R respawn · T marker · F1 input view",
+	v.add_child(_label("Keyboard: WASD legs · arrows upper body · Space pop · Shift tuck · Q/E grab · X stop · R respawn · T marker · F1 input view · F2 blur · F3 graphics",
 		14, font_reg, Color(1, 1, 1, 0.6), HORIZONTAL_ALIGNMENT_LEFT))
 	v.add_child(_label("Land with your skis lined up to your travel (forward or switch) and your body square to the slope.",
 		14, font_reg, Color(1, 1, 1, 0.6), HORIZONTAL_ALIGNMENT_LEFT))
@@ -404,6 +418,11 @@ func show_title(on: bool, park: bool) -> void:
 	pad.visible = not on and _pad_on
 	speed_label.visible = not on
 	unit_label.visible = not on
+	assist_label.visible = not on
+	if on:
+		for label in [msg_label, trick_label, trick_pts, count_label]:
+			label.text = ""
+		_flash = 0.0
 	mode_label.text = ("◀   FREESTYLE PARK   ▶" if park else "◀   GIANT SLALOM   ▶")
 	mode_desc.text = ("Kickers S–XL, boxes, rails and a kink. Chain tricks into combos — bail and the combo is gone." if park
 		else "36 gates and 4 jumps. Missed gate +2 s; every clean 360 or flip takes 1 s off your time.")
@@ -434,19 +453,27 @@ func update_race(t: float, penalty: float, bonus: float, kmh: float, passed: int
 
 	if msg_t > 0.0:
 		msg_t -= delta
+		msg_label.pivot_offset = msg_label.size * 0.5
+		msg_label.scale = Vector2.ONE * (1.0 + 0.1 * smoothstep(_msg_dur - 0.18, _msg_dur, msg_t))
 		msg_label.modulate = Color(1, 1, 1, clampf(msg_t / 0.4, 0.0, 1.0))
 	if trick_t > 0.0:
 		trick_t -= delta
+		trick_label.pivot_offset = trick_label.size * 0.5
+		trick_label.scale = Vector2.ONE * (1.0 + 0.14 * smoothstep(2.0, 2.2, trick_t))
 		var a := clampf(trick_t / 0.5, 0.0, 1.0)
 		trick_label.modulate = Color(1, 1, 1, a)
 		trick_pts.modulate = Color(1, 1, 1, a)
 	if count_t > 0.0:
 		count_t -= delta
+		count_label.pivot_offset = count_label.size * 0.5
+		count_label.scale = Vector2.ONE * (1.0 + 0.22 * smoothstep(0.72, 0.95, count_t))
 		count_label.modulate = Color(1, 1, 1, clampf(count_t / 0.35, 0.0, 1.0))
 	if title_box.visible:
 		title_hint.modulate = Color(1, 1, 1, 0.6 + 0.4 * sin(_t * 3.0))
 	var sm := post.material as ShaderMaterial
-	sm.set_shader_parameter("speed_fx", clampf((kmh - 80.0) / 100.0, 0.0, 0.4))
+	blur.visible = blur_enabled and kmh > 80.0
+	if blur.visible:
+		(blur.material as ShaderMaterial).set_shader_parameter("speed_fx", minf((kmh - 80.0) / 100.0, 0.4))
 	_flash = move_toward(_flash, 0.0, delta * 2.5)
 	sm.set_shader_parameter("flash", _flash)
 
@@ -505,6 +532,7 @@ func message(text: String, col := Color.WHITE, dur := 1.6) -> void:
 	msg_label.text = text
 	msg_label.label_settings.font_color = col
 	msg_t = dur
+	_msg_dur = dur
 	msg_label.modulate = Color(1, 1, 1, 1)
 
 

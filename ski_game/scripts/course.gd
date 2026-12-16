@@ -4,14 +4,16 @@ extends Node3D
 ## kicker dye lines and finish-area flags.
 
 const GATE_HALF := 3.2
+# Dye lines paint the snow (render layer 1) only, never the rider passing over.
+const SNOW_LAYERS := 1
+const RED := Color(0.88, 0.08, 0.06)
+const BLUE := Color(0.05, 0.22, 0.88)
 
 var terrain: Terrain
 var gates: Array[Dictionary] = []
 var _flag_shader: Shader
 var _pole_red: StandardMaterial3D
 var _pole_blue: StandardMaterial3D
-var _flag_red: ShaderMaterial
-var _flag_blue: ShaderMaterial
 
 
 func build(t: Terrain) -> void:
@@ -19,12 +21,6 @@ func build(t: Terrain) -> void:
 	_flag_shader = load("res://shaders/flag.gdshader")
 	_pole_red = _mat(Color(0.85, 0.08, 0.06), 0.4)
 	_pole_blue = _mat(Color(0.06, 0.22, 0.85), 0.4)
-	_flag_red = ShaderMaterial.new()
-	_flag_red.shader = _flag_shader
-	_flag_red.set_shader_parameter("flag_color", Color(0.88, 0.08, 0.06))
-	_flag_blue = ShaderMaterial.new()
-	_flag_blue.shader = _flag_shader
-	_flag_blue.set_shader_parameter("flag_color", Color(0.05, 0.22, 0.88))
 	_build_nets()
 	_build_start_hut()
 	if terrain.park:
@@ -48,6 +44,34 @@ func _mat(c: Color, rough: float, metal := 0.0) -> StandardMaterial3D:
 	return mt
 
 
+## One draw call for many copies of a mesh. Colours go to INSTANCE_CUSTOM
+## (linear), for materials that read them.
+func _batch(mesh: Mesh, mat: Material, xforms: Array[Transform3D], colors: Array[Color] = []) -> void:
+	if xforms.is_empty():
+		return
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_custom_data = not colors.is_empty()
+	mm.mesh = mesh
+	mm.instance_count = xforms.size()
+	for i in xforms.size():
+		mm.set_instance_transform(i, xforms[i])
+		if mm.use_custom_data:
+			mm.set_instance_custom_data(i, colors[i].srgb_to_linear())
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.material_override = mat
+	add_child(mmi)
+
+
+func _flag_mat(flutter: float) -> ShaderMaterial:
+	var fm := ShaderMaterial.new()
+	fm.shader = _flag_shader
+	fm.set_shader_parameter("instance_color", true)
+	fm.set_shader_parameter("flutter", flutter)
+	return fm
+
+
 func _frame(z: float) -> Basis:
 	var dir := terrain.course_dir(z)
 	return Basis(Vector3.UP.cross(dir).normalized(), Vector3.UP, dir)
@@ -69,6 +93,9 @@ func _build_gates() -> void:
 	panel.size = Vector2(1.0, 0.75)
 	panel.subdivide_width = 10
 	panel.subdivide_depth = 4
+	var poles := {true: [] as Array[Transform3D], false: [] as Array[Transform3D]}
+	var panels: Array[Transform3D] = []
+	var colors: Array[Color] = []
 	while z < Terrain.COURSE_LEN - 70.0:
 		var near_kicker := false
 		for k in Terrain.KICKERS:
@@ -78,13 +105,18 @@ func _build_gates() -> void:
 			var hw := terrain.half_width(z)
 			var d := clampf(side * rng.randf_range(5.0, 9.5), -hw + 6.0, hw - 6.0)
 			var red := gates.size() % 2 == 0
-			_make_gate(z, d, red, pole_mesh, panel)
-			gates.append({"z": z, "d": d, "red": red})
+			_make_gate(z, d, red, poles[red], panels, colors)
+			gates.append({"z": z, "d": d, "red": red,
+					"center": terrain.course_point(z, d), "forward": terrain.course_dir(z)})
 			side = -side
 		z += rng.randf_range(46.0, 60.0)
+	_batch(pole_mesh, _pole_red, poles[true])
+	_batch(pole_mesh, _pole_blue, poles[false])
+	_batch(panel, _flag_mat(1.0), panels, colors)
 
 
-func _make_gate(z: float, d: float, red: bool, pole_mesh: Mesh, panel: Mesh) -> void:
+func _make_gate(z: float, d: float, red: bool, poles: Array[Transform3D], panels: Array[Transform3D],
+		colors: Array[Color]) -> void:
 	var b := _frame(z)
 	var lat := b.x
 	var center := terrain.course_point(z, d)
@@ -94,17 +126,10 @@ func _make_gate(z: float, d: float, red: bool, pole_mesh: Mesh, panel: Mesh) -> 
 		p_in.y = terrain.height(p_in.x, p_in.z)
 		p_out.y = terrain.height(p_out.x, p_out.z)
 		for p: Vector3 in [p_in, p_out]:
-			var pole := MeshInstance3D.new()
-			pole.mesh = pole_mesh
-			pole.material_override = _pole_red if red else _pole_blue
-			pole.position = p + Vector3.UP * 0.9
-			add_child(pole)
+			poles.append(Transform3D(Basis(), p + Vector3.UP * 0.9))
 		var mid := (p_in + p_out) * 0.5
-		var fl := MeshInstance3D.new()
-		fl.mesh = panel
-		fl.material_override = _flag_red if red else _flag_blue
-		fl.transform = Transform3D(b, mid + Vector3.UP * 1.2)
-		add_child(fl)
+		panels.append(Transform3D(b, mid + Vector3.UP * 1.2))
+		colors.append(RED if red else BLUE)
 
 
 # ------------------------------------------------------------------- nets --
@@ -225,6 +250,7 @@ func _build_arch(z: float, text: String, col: Color) -> void:
 		root.add_child(l)
 	# timing beam line on the snow
 	var line := Decal.new()
+	line.cull_mask = SNOW_LAYERS
 	line.size = Vector3(hw * 2.0, 4.0, 0.35)
 	line.texture_albedo = _solid_tex(Color(0.85, 0.08, 0.05, 0.9) if text == "FINISH" else Color(0.1, 0.3, 0.9, 0.85))
 	line.position = Vector3(0, 1.0, 0)
@@ -258,8 +284,7 @@ func _build_start_hut() -> void:
 	var rmi := MeshInstance3D.new()
 	rmi.mesh = roof
 	rmi.material_override = roof_m
-	rmi.transform = Transform3D(Basis(Vector3.UP, PI * 0.5).scaled(Vector3(1, 1, 1)), Vector3(0, 3.7, -2.0))
-	rmi.rotation = Vector3(0, 0, 0)
+	rmi.position = Vector3(0, 3.7, -2.0)
 	root.add_child(rmi)
 	var win := BoxMesh.new()
 	win.size = Vector3(6.0, 1.0, 0.05)
@@ -277,6 +302,7 @@ func _build_kicker_marks() -> void:
 		for off in [0.0, -Terrain.KICK_LEN]:
 			var p := terrain.course_point(z + off - 0.3, 0.0)
 			var dcl := Decal.new()
+			dcl.cull_mask = SNOW_LAYERS
 			dcl.size = Vector3(13.0, 5.0, 0.3)
 			dcl.texture_albedo = tex
 			dcl.transform = Transform3D(_frame(z), p + Vector3.UP * 1.0)
@@ -294,27 +320,20 @@ func _build_finish_flags(end_z: float) -> void:
 	banner.size = Vector2(1.1, 3.2)
 	banner.subdivide_width = 6
 	banner.subdivide_depth = 8
+	var poles: Array[Transform3D] = []
+	var banners: Array[Transform3D] = []
+	var colors: Array[Color] = []
 	var i := 0
 	for zz in range(int(end_z) - 140, int(end_z) + 120, 22):
 		for s: float in [-1.0, 1.0]:
 			var z := float(zz)
 			var p := terrain.course_point(z, s * (terrain.half_width(z) + 4.5))
-			var pm := MeshInstance3D.new()
-			pm.mesh = pole
-			pm.material_override = pole_mat
-			pm.position = p + Vector3.UP * 3.3
-			add_child(pm)
-			var fm := ShaderMaterial.new()
-			fm.shader = _flag_shader
-			fm.set_shader_parameter("flag_color", cols[i % cols.size()])
-			fm.set_shader_parameter("flutter", 2.5)
-			var fl := MeshInstance3D.new()
-			fl.mesh = banner
-			fl.material_override = fm
-			var b := Basis(Vector3.UP, PI * 0.5) * Basis(Vector3.FORWARD, 0.0)
-			fl.transform = Transform3D(_frame(z) * Basis(Vector3.UP, PI * 0.5), p + Vector3.UP * 5.0 + _frame(z).z * 0.6)
-			add_child(fl)
+			poles.append(Transform3D(Basis(), p + Vector3.UP * 3.3))
+			banners.append(Transform3D(_frame(z) * Basis(Vector3.UP, PI * 0.5), p + Vector3.UP * 5.0 + _frame(z).z * 0.6))
+			colors.append(cols[i % cols.size()])
 			i += 1
+	_batch(pole, pole_mat, poles)
+	_batch(banner, _flag_mat(2.5), banners, colors)
 
 
 # ------------------------------------------------------------------- park --
@@ -332,6 +351,7 @@ func _build_park() -> void:
 		for zoff: float in [-0.25, float(f.t) + 0.5]:
 			var p := terrain.course_point(lip + zoff, d)
 			var dcl := Decal.new()
+			dcl.cull_mask = SNOW_LAYERS
 			dcl.size = Vector3(w, 6.0, 0.3)
 			dcl.texture_albedo = dye
 			dcl.transform = Transform3D(_frame(lip), p + Vector3.UP * 1.5)

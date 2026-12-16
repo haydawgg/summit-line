@@ -3,23 +3,31 @@ render_mode diffuse_burley, specular_schlick_ggx;
 
 // Snow + rock terrain. UV.x = lateral offset from course centre line (m),
 // UV.y = piste half width (m). Piste gets groomed corduroy, the rest is
-// wind-sculpted powder; steep faces expose rock.
+// wind-sculpted powder; steep faces expose layered rock with snow caught
+// on ledges and in the gullies that run down the fall line.
 
 uniform sampler2D noise_tex : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D normal_fine : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D normal_mid : filter_linear_mipmap_anisotropic, repeat_enable;
-uniform vec3 snow_color : source_color = vec3(0.94, 0.96, 1.0);
-uniform vec3 rock_color : source_color = vec3(0.24, 0.22, 0.21);
+uniform vec3 snow_color : source_color = vec3(0.95, 0.965, 0.99);
+uniform vec3 rock_color : source_color = vec3(0.30, 0.27, 0.245);
+uniform vec3 rock_dark : source_color = vec3(0.12, 0.115, 0.115);
 uniform vec3 dye_color : source_color = vec3(0.08, 0.32, 0.95);
 uniform float course_len = 2500.0;
 uniform float sparkle = 1.0;
 uniform float rock_amount = 1.0;
+// Drifting cloud shadows on the far landscape (direction toward the sun).
+uniform sampler2D cloud_tex : filter_linear_mipmap, repeat_enable;
+uniform vec3 sun_dir = vec3(0.0, 1.0, 0.0);
+uniform float cloud_shadow = 0.0;
 
 varying vec3 wpos;
 varying vec3 wnorm;
 varying vec2 lat;
 varying float glint;
 varying vec3 glint_n;
+varying float snowy;
+varying float shade;
 
 float hash13(vec3 p) {
 	p = fract(p * 0.1031);
@@ -31,6 +39,22 @@ vec3 hash33(vec3 p) {
 	p = fract(p * vec3(0.1031, 0.1030, 0.0973));
 	p += dot(p, p.yxz + 33.33);
 	return fract((p.xxy + p.yxx) * p.zyx);
+}
+
+// Coverage of a cloud deck 2.6 km up, along the ray toward the sun. Only
+// beyond ~300 m, where the trees and the skier are too small to need it.
+float cloud_shade(vec3 p, float dist, vec3 dpx, vec3 dpy) {
+	if (cloud_shadow <= 0.0) {
+		return 1.0;
+	}
+	float k = 1.0 / max(sun_dir.y, 0.1);
+	vec3 c = p + sun_dir * ((2600.0 - p.y) * k);
+	vec2 uv = c.xz * 0.00024 + vec2(TIME * 0.0034, TIME * 0.0013);
+	vec2 gx = (dpx.xz - sun_dir.xz * dpx.y * k) * 0.00024;
+	vec2 gy = (dpy.xz - sun_dir.xz * dpy.y * k) * 0.00024;
+	float n = textureGrad(cloud_tex, uv, gx, gy).r * 0.7
+			+ textureGrad(cloud_tex, uv * 3.1 + 0.37, gx * 3.1, gy * 3.1).r * 0.3;
+	return 1.0 - smoothstep(0.55, 0.68, n) * cloud_shadow * smoothstep(250.0, 550.0, dist);
 }
 
 void vertex() {
@@ -66,26 +90,64 @@ void fragment() {
 	float seam = 1.0 - smoothstep(0.0, 0.025, abs(pass_pos - 0.5));
 	pert.x += seam * 0.10 * piste * fine_fade * sign(pass_pos - 0.5);
 
-	vec3 n = normalize(gn + vec3(pert.x, 0.0, pert.y));
+	// ---- mountain faces
+	// Gentle ground (normal.y above 0.92) can never expose rock or scour,
+	// so the piste and most snowfields skip this block entirely. Inside the
+	// branch, explicit gradients keep the texture filtering well defined.
+	float rock = 0.0;
+	float scour = 0.0;
+	float gully = 0.5;
+	float ledge = 1.0;
+	vec3 rock_c = rock_color;
+	vec3 dpx = dFdx(wpos);
+	vec3 dpy = dFdy(wpos);
+	if (gn.y < 0.92 && piste < 0.999 && rock_amount > 0.0) {
+		// Triplanar weights. The side projections are stretched vertically,
+		// so their noise runs down the fall line like couloirs and rock ribs.
+		vec3 bw = pow(abs(gn), vec3(4.0));
+		bw /= (bw.x + bw.y + bw.z);
+		vec2 sb = vec2(0.0035, 0.0018);
+		vec2 sg = vec2(0.009, 0.0016);
+		float tri_big = textureGrad(noise_tex, wpos.zy * sb, dpx.zy * sb, dpy.zy * sb).r * bw.x
+				+ big * bw.y
+				+ textureGrad(noise_tex, wpos.xy * sb, dpx.xy * sb, dpy.xy * sb).r * bw.z;
+		gully = textureGrad(noise_tex, wpos.zy * sg, dpx.zy * sg, dpy.zy * sg).r * bw.x
+				+ textureGrad(noise_tex, wpos.xz * 0.006, dpx.xz * 0.006, dpy.xz * 0.006).r * bw.y
+				+ textureGrad(noise_tex, wpos.xy * sg, dpx.xy * sg, dpy.xy * sg).r * bw.z;
+		float tri_med = textureGrad(noise_tex, wpos.zy * 0.02, dpx.zy * 0.02, dpy.zy * 0.02).r * bw.x
+				+ med * bw.y
+				+ textureGrad(noise_tex, wpos.xy * 0.02, dpx.xy * 0.02, dpy.xy * 0.02).r * bw.z;
+		// Horizontal strata: ledges that hold snow, darker bands between them.
+		vec2 su = vec2((wpos.x + wpos.z) * 0.0025, wpos.y * 0.03);
+		vec2 sux = vec2((dpx.x + dpx.z) * 0.0025, dpx.y * 0.03);
+		vec2 suy = vec2((dpy.x + dpy.z) * 0.0025, dpy.y * 0.03);
+		float strata = textureGrad(noise_tex, su, sux, suy).r;
+		ledge = smoothstep(0.55, 0.7, strata);
 
-	// ---- rock on steep faces (never on the piste)
-	// triplanar rock breakup: big connected snowfields, strata and ledges
-	vec3 bw = pow(abs(gn), vec3(4.0));
-	bw /= (bw.x + bw.y + bw.z);
-	float tri_big = texture(noise_tex, wpos.zy * 0.0035).r * bw.x
-			+ texture(noise_tex, wpos.xz * 0.0035).r * bw.y
-			+ texture(noise_tex, wpos.xy * 0.0035).r * bw.z;
-	float tri_med = texture(noise_tex, wpos.zy * 0.02).r * bw.x
-			+ texture(noise_tex, wpos.xz * 0.02).r * bw.y
-			+ texture(noise_tex, wpos.xy * 0.02).r * bw.z;
-	float strata = texture(noise_tex, vec2((wpos.x + wpos.z) * 0.002, wpos.y * 0.022)).r;
-	float steep = gn.y + (tri_big - 0.5) * 0.32 + (tri_med - 0.5) * 0.08 + (strata - 0.5) * 0.08;
-	float rock = smoothstep(0.74, 0.62, steep) * (1.0 - piste) * rock_amount;
-	vec3 rock_c = rock_color * (0.55 + 0.75 * strata) * (0.7 + 0.6 * tri_med);
-	rock_c = mix(rock_c, rock_c * vec3(1.1, 1.0, 0.92), smoothstep(0.4, 0.7, tri_big));
+		// Snow sticks below ~48 degrees, more in gullies and on ledges, and
+		// is stripped from the ribs between them. Breakup only matters on
+		// steep ground, so moderate slopes stay white instead of freckling.
+		float breakup = smoothstep(0.92, 0.62, gn.y);
+		float hold = gn.y + ((gully - 0.5) * 0.4 + (tri_big - 0.5) * 0.3 + (tri_med - 0.5) * 0.05) * breakup
+				+ ledge * 0.07;
+		rock = (1.0 - smoothstep(0.64, 0.69, hold)) * (1.0 - piste) * rock_amount;
+		// Thin, wind-scoured snow at the rock margins.
+		scour = smoothstep(0.69, 0.76, hold) * (1.0 - smoothstep(0.76, 0.9, hold)) * (1.0 - piste) * rock_amount;
+
+		rock_c = mix(rock_dark, rock_color, smoothstep(0.25, 0.75, tri_med * 0.6 + strata * 0.4));
+		rock_c *= mix(0.7, 1.08, smoothstep(0.3, 0.7, gully));
+		rock_c = mix(rock_c, rock_c * vec3(1.12, 1.0, 0.88), smoothstep(0.45, 0.75, tri_big));
+		rock_c *= mix(0.78, 1.0, ledge);
+	}
+
 	vec3 snow_c = snow_color * (0.95 + 0.06 * big);
-	// subtle wind-polished tone variation off piste
-	snow_c *= mix(1.0, 0.94 + 0.08 * med, 1.0 - piste);
+	// wind-polished tone variation off piste
+	snow_c *= mix(1.0, 0.93 + 0.09 * med, 1.0 - piste);
+	snow_c = mix(snow_c, snow_c * vec3(0.9, 0.92, 0.95), scour * 0.6);
+
+	// rock faces read their own coarse relief, not the snow ripples
+	pert = mix(pert, nm.xy * 0.7, rock);
+	vec3 n = normalize(gn + vec3(pert.x, 0.0, pert.y));
 
 	// ---- blue dye lines along the piste edges
 	float edge_d = abs(ad - (lat.y - 1.0));
@@ -97,9 +159,14 @@ void fragment() {
 	alb = mix(alb, dye_color, dye * 0.75);
 
 	ALBEDO = alb;
-	ROUGHNESS = mix(mix(0.62, 0.72, piste), 0.9, rock);
-	SPECULAR = 0.4;
+	ROUGHNESS = mix(mix(0.62, 0.72, piste), 0.92, rock);
+	SPECULAR = mix(0.4, 0.25, rock);
+	// Gullies and the undersides of ledges see less sky.
+	AO = mix(1.0, mix(0.55, 1.0, smoothstep(0.25, 0.65, gully)) * mix(0.8, 1.0, ledge), rock);
+	AO_LIGHT_AFFECT = 0.15;
 	NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
+	snowy = 1.0 - rock;
+	shade = dist > 250.0 ? cloud_shade(wpos, dist, dpx, dpy) : 1.0;
 
 	// ---- glitter: sparse randomly oriented ice facets
 	vec3 cp = wpos * 24.0;
@@ -116,19 +183,24 @@ void fragment() {
 
 void light() {
 	float ndl = dot(NORMAL, LIGHT);
-	float wrap = clamp((ndl + 0.25) / 1.25, 0.0, 1.0);
-	float lam = mix(clamp(ndl, 0.0, 1.0), wrap, 0.45);
-	DIFFUSE_LIGHT += lam * ATTENUATION * LIGHT_COLOR / PI;
+	// Snow scatters light under its surface, so its terminator is soft.
+	// Rock is a plain rough diffuser and keeps a hard light/shadow split.
+	float wrap = clamp((ndl + 0.2) / 1.2, 0.0, 1.0);
+	float lam = mix(clamp(ndl, 0.0, 1.0), wrap, 0.35 * snowy);
+	DIFFUSE_LIGHT += lam * ATTENUATION * shade * LIGHT_COLOR / PI;
 
 	vec3 H = normalize(LIGHT + VIEW);
 	float nh = max(dot(NORMAL, H), 0.0);
-	float lit = clamp(ndl * 4.0, 0.0, 1.0);
-	float spec = pow(nh, 28.0) * 0.05 * lit;
+	float lit = clamp(ndl * 4.0, 0.0, 1.0) * ATTENUATION * shade;
+	float spec = pow(nh, 28.0) * 0.05 * lit * snowy;
 	float fres = pow(1.0 - max(dot(NORMAL, VIEW), 0.0), 5.0);
-	spec += fres * 0.12 * lit;
+	spec += fres * 0.12 * lit * snowy;
+	// Looking toward the sun, sunlit snow glows (forward scattering).
+	float fwd = pow(max(dot(-VIEW, LIGHT), 0.0), 8.0);
+	spec += fwd * 0.18 * lit * snowy;
 	if (glint > 0.0) {
 		float gh = max(dot(normalize(glint_n), H), 0.0);
 		spec += pow(gh, 80.0) * glint * 60.0 * lit;
 	}
-	SPECULAR_LIGHT += spec * ATTENUATION * LIGHT_COLOR / PI;
+	SPECULAR_LIGHT += spec * LIGHT_COLOR / PI;
 }

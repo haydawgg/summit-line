@@ -34,7 +34,9 @@ void sky() {
 		col = mix(col, cloud_col, cov * 0.9);
 	}
 	if (!AT_CUBEMAP_PASS) {
-		col += sun_col * smoothstep(0.99965, 0.99985, sd) * 30.0;
+		// A small hard disc in a soft glow (the glow pass blooms it further).
+		col += sun_col * smoothstep(0.99990, 0.99996, sd) * 40.0;
+		col += sun_col * pow(sd, 900.0) * 1.5;
 	}
 	COLOR = col;
 }

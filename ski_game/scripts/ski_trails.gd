@@ -2,7 +2,10 @@ class_name SkiTrails
 extends Node3D
 ## Ribbon meshes left in the snow behind each ski.
 
-const MAX_PTS := 200
+# Each segment owns two triangles. Unused triangles remain degenerate,
+# so appending never needs an index rebuild or a new surface.
+const MAX_SEGMENTS := 96
+const VERTICES_PER_SEGMENT := 6
 const MIN_STEP := 0.3
 const MAX_MESHES := 600
 
@@ -10,12 +13,14 @@ var material: Material
 
 
 class Track:
-	var pts := PackedVector3Array()
-	var ns := PackedVector3Array()
-	var sides := PackedVector3Array()
-	var ws := PackedFloat32Array()
-	var sk := PackedFloat32Array()
-	var dist := PackedFloat32Array()
+	var started := false
+	var segments := 0
+	var last := Vector3.ZERO
+	var left := Vector3.ZERO
+	var right := Vector3.ZERO
+	var normal := Vector3.UP
+	var skid := 0.0
+	var dist := 0.0
 	var mesh := ArrayMesh.new()
 	var mi: MeshInstance3D
 
@@ -41,7 +46,7 @@ func _new_track() -> Track:
 
 func break_tracks() -> void:
 	for i in _tracks.size():
-		if _tracks[i].pts.size() > 0:
+		if _tracks[i].started:
 			_retire(_tracks[i])
 			_tracks[i] = _new_track()
 
@@ -56,7 +61,7 @@ func clear_all() -> void:
 
 
 func _retire(t: Track) -> void:
-	if t.pts.size() < 2:
+	if t.segments == 0:
 		t.mi.queue_free()
 		return
 	_old.append(t.mi)
@@ -64,81 +69,65 @@ func _retire(t: Track) -> void:
 		_old.pop_front().queue_free()
 
 
+func _allocate(t: Track) -> void:
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	var verts := PackedVector3Array()
+	var uv := PackedVector2Array()
+	verts.resize(MAX_SEGMENTS * VERTICES_PER_SEGMENT)
+	uv.resize(verts.size())
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_TEX_UV] = uv
+	arrays[Mesh.ARRAY_TEX_UV2] = uv
+	t.mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, Mesh.ARRAY_FLAG_USE_DYNAMIC_UPDATE)
+	t.mi.custom_aabb = AABB(t.left, Vector3.ZERO).expand(t.right)
+
+
 func add_point(i: int, p: Vector3, n: Vector3, side: Vector3, width: float, skid: float) -> void:
 	var t := _tracks[i]
-	var count := t.pts.size()
-	var d0 := 0.0
-	if count > 0:
-		var last := t.pts[count - 1]
-		var step := last.distance_to(p)
-		if step < MIN_STEP:
-			return
-		if step > 3.0:
-			break_tracks()
-			t = _tracks[i]
-			count = 0
-		else:
-			d0 = t.dist[count - 1] + step
-	if count >= MAX_PTS:
-		var nt := _new_track()
-		nt.pts.append(t.pts[count - 1])
-		nt.ns.append(t.ns[count - 1])
-		nt.sides.append(t.sides[count - 1])
-		nt.ws.append(t.ws[count - 1])
-		nt.sk.append(t.sk[count - 1])
-		nt.dist.append(t.dist[count - 1])
-		_retire(t)
-		_tracks[i] = nt
-		t = nt
-	t.pts.append(p)
-	t.ns.append(n)
-	t.sides.append(side)
-	t.ws.append(width)
-	t.sk.append(skid)
-	t.dist.append(d0)
-	_rebuild(t)
-
-
-func _rebuild(t: Track) -> void:
-	var n := t.pts.size()
-	t.mesh.clear_surfaces()
-	if n < 2:
+	var step := t.last.distance_to(p)
+	if t.started and step < MIN_STEP:
 		return
-	var verts := PackedVector3Array()
-	var norms := PackedVector3Array()
-	var uvs := PackedVector2Array()
-	var cols := PackedColorArray()
-	verts.resize(n * 2)
-	norms.resize(n * 2)
-	uvs.resize(n * 2)
-	cols.resize(n * 2)
-	for k in n:
-		var p := t.pts[k] + t.ns[k] * 0.03
-		var s := t.sides[k] * t.ws[k] * 0.5
-		verts[k * 2] = p - s
-		verts[k * 2 + 1] = p + s
-		norms[k * 2] = t.ns[k]
-		norms[k * 2 + 1] = t.ns[k]
-		uvs[k * 2] = Vector2(-1.0, t.dist[k])
-		uvs[k * 2 + 1] = Vector2(1.0, t.dist[k])
-		var c := Color(t.sk[k], 0.0, 0.0, 1.0)
-		cols[k * 2] = c
-		cols[k * 2 + 1] = c
-	var idx := PackedInt32Array()
-	idx.resize((n - 1) * 6)
-	for k in n - 1:
-		var a := k * 2
-		idx[k * 6] = a
-		idx[k * 6 + 1] = a + 1
-		idx[k * 6 + 2] = a + 2
-		idx[k * 6 + 3] = a + 1
-		idx[k * 6 + 4] = a + 3
-		idx[k * 6 + 5] = a + 2
-	var arr := []
-	arr.resize(Mesh.ARRAY_MAX)
-	arr[Mesh.ARRAY_VERTEX] = verts
-	arr[Mesh.ARRAY_NORMAL] = norms
-	arr[Mesh.ARRAY_TEX_UV] = uvs
-	arr[Mesh.ARRAY_COLOR] = cols
-	arr[Mesh.ARRAY_INDEX] = idx
-	t.mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	if t.started and step > 3.0:
+		break_tracks()
+		t = _tracks[i]
+	if t.segments == MAX_SEGMENTS:
+		_retire(t)
+		var next := _new_track()
+		next.started = true
+		next.left = t.left
+		next.right = t.right
+		next.normal = t.normal
+		next.skid = t.skid
+		next.dist = t.dist
+		_tracks[i] = next
+		t = next
+
+	var center := p + n * 0.03
+	var left := center - side * width * 0.5
+	var right := center + side * width * 0.5
+	if t.started:
+		if t.segments == 0:
+			_allocate(t)
+		var verts := PackedVector3Array([t.left, t.right, left, t.right, right, left])
+		# UV holds signed (1 + skid) and distance. UV2 holds normal.xz.
+		var a := 1.0 + t.skid
+		var b := 1.0 + skid
+		var d := t.dist
+		var end := d + step
+		var old := t.normal
+		var attrs := PackedFloat32Array([
+			-a, d, old.x, old.z, a, d, old.x, old.z, -b, end, n.x, n.z,
+			a, d, old.x, old.z, b, end, n.x, n.z, -b, end, n.x, n.z])
+		var first := t.segments * VERTICES_PER_SEGMENT
+		t.mesh.surface_update_vertex_region(0, first * 12, verts.to_byte_array())
+		t.mesh.surface_update_attribute_region(0, first * 16, attrs.to_byte_array())
+		t.mi.custom_aabb = t.mi.custom_aabb.expand(left).expand(right)
+		t.dist = end
+		t.segments += 1
+	t.started = true
+	t.last = p
+	t.left = left
+	t.right = right
+	t.normal = n
+	t.skid = skid
