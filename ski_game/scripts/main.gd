@@ -27,6 +27,7 @@ const RUMBLE_FRAME := 0.08
 var terrain: Terrain
 var skier: Skier
 var cam: ChaseCam
+var _side_cam: Camera3D
 var trails: SkiTrails
 var course: Course
 var hud: Hud
@@ -201,6 +202,12 @@ func _ready() -> void:
 	add_child(cam)
 	cam.current = true
 	cam.add_child(_make_dust())
+	# Keep the chase camera tracking even in side view, so cutting back
+	# mid-spin doesn't reset its heading or inherit the rider's rotation.
+	_side_cam = Camera3D.new()
+	_side_cam.fov = 47.0
+	_side_cam.far = cam.far
+	add_child(_side_cam)
 	hud = Hud.new()
 	add_child(hud)
 	hud.set_assist(ASSIST_NAMES[assist])
@@ -334,6 +341,7 @@ func _setup_input() -> void:
 	_action("replay_watch", [KEY_F6], [], [])
 	_action("replay_save", [KEY_F5], [], [])
 	_action("telemetry", [KEY_F7], [], [])
+	_action("replay_view", [KEY_C], [JOY_BUTTON_LEFT_STICK], [])
 	_action("restart", [KEY_BACKSPACE], [JOY_BUTTON_BACK], [])
 	_action("start", [KEY_SPACE, KEY_ENTER], [JOY_BUTTON_A, JOY_BUTTON_START], [])
 	_action("mode_switch", [KEY_LEFT, KEY_RIGHT, KEY_TAB], [JOY_BUTTON_DPAD_LEFT, JOY_BUTTON_DPAD_RIGHT, JOY_BUTTON_LEFT_SHOULDER, JOY_BUTTON_RIGHT_SHOULDER], [])
@@ -505,6 +513,7 @@ func _build_world(m: int) -> void:
 # ------------------------------------------------------------ game flow --
 
 func _reset_run() -> void:
+	cam.make_current()
 	_end_recording()
 	_play = null
 	skier.legacy_brake = false
@@ -684,7 +693,17 @@ func start_replay(r: Replay) -> void:
 	cam.mode = ChaseCam.Mode.CHASE
 	cam.frame_offset = 0.0
 	cam.snap()
-	hud.message("REPLAY", Color(0.6, 0.85, 1.0), 1.5)
+	hud.message("REPLAY   ·   C / L3  CHANGE VIEW", Color(0.6, 0.85, 1.0), 2.5)
+
+
+func _frame_replay_side() -> void:
+	# Like the pose lab, stay broadside to the course, not the twisting skis.
+	var focus := skier.render_focus
+	var side := Vector3.UP.cross(terrain.course_dir(focus.z))
+	var eye := focus + side * 4.8 + Vector3.UP * 0.45
+	eye.y = maxf(eye.y, terrain.height(eye.x, eye.z) + 0.8)
+	_side_cam.global_position = eye
+	_side_cam.look_at(focus, Vector3.UP)
 
 
 func save_replay_copy() -> void:
@@ -1031,6 +1050,14 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("telemetry"):
 		hud.toggle_telemetry()
 		return
+	if event.is_action_pressed("replay_view"):
+		if _play != null and _film == "" and _camview.is_empty():
+			if _side_cam.current:
+				cam.make_current()
+			else:
+				_frame_replay_side()
+				_side_cam.make_current()
+		return
 	if event.is_action_pressed("replay_save"):
 		save_replay_copy()
 		return
@@ -1172,6 +1199,8 @@ func _process(delta: float) -> void:
 		cam.fixed_to = terrain.course_point(b.z, b.x) + Vector3.UP * b.y
 		hud.show_title(false, true)
 	cam.update_cam(delta)
+	if _side_cam.current:
+		_frame_replay_side()
 
 	var end_z := Terrain.PARK_END if mode == Mode.PARK else Terrain.COURSE_LEN
 	hud.update_race(race_time, penalty, bonus, skier.speed * 3.6, gates_passed, gates_missed,
