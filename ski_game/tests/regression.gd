@@ -37,6 +37,7 @@ func _run() -> void:
 		_check(_jump(hz) == baseline, "Jump changed at %d Hz" % hz)
 	_test_replay()
 	game.autopilot = false
+	_test_input_shaping()
 	_test_quality()
 	_test_terrain_lod()
 	_test_pop(game.skier)
@@ -45,6 +46,7 @@ func _run() -> void:
 	_test_spin_timing(game.skier)
 	_test_pump(game.skier)
 	_test_landings(game.skier)
+	_test_ski_follow(game.skier)
 	_test_rails(game.skier)
 	_test_crash(game.skier)
 	game.free()
@@ -111,6 +113,27 @@ func _test_replay() -> void:
 	game._process(1.0 / 60.0)
 	_check(game.state == game.State.TITLE, "Replay did not end")
 	game.auto_trick = {"grab": "rtip"}
+
+
+## Input shaping: radial dead zone, soft centre, full rim, and frame-rate-
+## independent smoothing that ramps keyboard-style step inputs in.
+func _test_input_shaping() -> void:
+	_check(Game.shape_stick(Vector2(0.05, 0.05), Game.STICK_DEAD_LEG) == Vector2.ZERO, "Stick dead zone leaked")
+	var full := Game.shape_stick(Vector2(1.0, 0.0), Game.STICK_DEAD_LEG)
+	_check(full.is_equal_approx(Vector2(1.0, 0.0)), "Full stick did not reach full deflection")
+	var half := Game.shape_stick(Vector2(0.5, 0.0), Game.STICK_DEAD_LEG)
+	_check(half.x > 0.0 and half.x < 0.5, "Stick curve did not soften the centre")
+	var diag := Game.shape_stick(Vector2(0.4, 0.4), Game.STICK_DEAD_LEG)
+	var axis := Game.shape_stick(Vector2(sqrt(2.0) * 0.4, 0.0), Game.STICK_DEAD_LEG)
+	_check(absf(diag.length() - axis.length()) < 0.001, "Stick dead zone is not radial")
+	_check(diag.normalized().is_equal_approx(Vector2(1, 1).normalized()), "Stick shaping bent the diagonal")
+	var a := Game.smooth_stick(Vector2.ZERO, Vector2.RIGHT, 1.0 / 60.0)
+	var b := Game.smooth_stick(Game.smooth_stick(Vector2.ZERO, Vector2.RIGHT, 1.0 / 120.0), Vector2.RIGHT, 1.0 / 120.0)
+	_check(a.x > 0.0 and a.x < 1.0 and a.distance_to(b) < 0.001, "Stick smoothing is not frame-rate independent")
+	var r := Vector2.ZERO
+	for i in 6:
+		r = Game.smooth_stick(r, Vector2.RIGHT, 1.0 / 240.0)
+	_check(r.x > 0.1 and r.x < 0.9, "Stick smoothing did not ramp a step input")
 
 
 func _test_quality() -> void:
@@ -364,6 +387,9 @@ func _test_pump(s: Skier) -> void:
 	_drop_in(s, p, n, 8.0, 0.0, 1.0, 6.0)
 	_check(s.grounded and not s.is_crashed, "Tucked landing failed")
 	_check(s._pump > 0.3 and s._pump_armed, "Tucked landing did not load the pump (%.2f)" % s._pump)
+	var pumped: Array = []
+	var cb := func(power: float): pumped.append(power)
+	s.pumped.connect(cb)
 	s.in_tuck = 1.0
 	for i in 6:
 		s.step(DT)
@@ -371,7 +397,9 @@ func _test_pump(s: Skier) -> void:
 	var before := s.speed
 	s.in_tuck = 0.0
 	s.step(DT)
+	s.pumped.disconnect(cb)
 	_check(s.speed > before + 0.25, "Extending did not pump speed (%.2f -> %.2f)" % [before, s.speed])
+	_check(pumped.size() == 1 and float(pumped[0]) > 0.1, "Pump event did not fire")
 	_check(s._pump == 0.0 and not s._pump_armed, "Pump did not reset after extending")
 	# Untucked landing: nothing stored.
 	_drop_in(s, p, n, 8.0, 0.0, 0.0, 6.0)
@@ -401,6 +429,9 @@ func _test_landings(s: Skier) -> void:
 	var reports: Array = []
 	var cb := func(info: Dictionary): reports.append(info)
 	s.trick_done.connect(cb)
+	var landed_ev: Array = []
+	var lcb := func(impact: float, clean: bool): landed_ev.append([impact, clean])
+	s.landed.connect(lcb)
 	var p := s.terrain.course_point(30.0, 0.0)
 	var n := s.terrain.normal(p.x, p.z)
 	_drop_in(s, p, n, 8.0, 0.0, 0.0, 3.0)
@@ -408,10 +439,12 @@ func _test_landings(s: Skier) -> void:
 	_check(s._pump == 0.0, "Clean untucked landing loaded the pump")
 	var clean_speed := s.vel.length()
 	_check(not reports.is_empty() and bool(reports[0].get("clean", false)), "Clean landing reported sketchy")
+	_check(landed_ev.size() == 1 and bool(landed_ev[0][1]), "Clean landing event missing")
 	# 15 degrees of yaw at PRO tolerance (20) is sketchy.
 	_drop_in(s, p, n, 8.0, 15.0, 0.0, 3.0)
 	_check(s.grounded and not s.is_crashed, "15 degree landing crashed")
 	_check(reports.size() > 1 and not bool(reports[1].get("clean", true)), "Sketchy landing reported clean")
+	_check(landed_ev.size() == 2 and not bool(landed_ev[1][1]), "Sketchy landing event missing")
 	_check(s._stagger > 0.2, "Sketchy landing did not stagger the rider (%.2f)" % s._stagger)
 	_check(s.vel.length() < clean_speed - 0.5, "Sketchy landing did not scrub speed (%.2f vs %.2f)" % [s.vel.length(), clean_speed])
 	var ski_dir := s.body_basis.z
@@ -432,6 +465,7 @@ func _test_landings(s: Skier) -> void:
 	s.in_lx = 0.0
 	s.in_pop = 0.0
 	s.trick_done.disconnect(cb)
+	s.landed.disconnect(lcb)
 	# A sketchy landing breaks the park combo; the new trick starts a fresh chain.
 	game.mode = game.Mode.PARK
 	game.state = game.State.RACE
@@ -449,6 +483,46 @@ func _test_landings(s: Skier) -> void:
 	game.best_trick_pts = 0
 	game.hud.combo(0, 0)
 	game.state = game.State.TITLE
+
+
+## Each ski fits the snow under its own footprint: no sinking across the body
+## on a lip, local roll/height per ski, and the flight pose still wins in air.
+func _test_ski_follow(s: Skier) -> void:
+	for input in ["in_lx", "in_ly", "in_rx", "in_ry", "in_pop", "in_tuck", "in_brake"]:
+		s.set(input, 0.0)
+	s.in_grab_l = false
+	s.in_grab_r = false
+	s.controls = false
+	var t := s.terrain
+	var lip := 1e9
+	for f in t.features:
+		if f.kind == "kicker" and float(f.lip) > 10.0:
+			lip = minf(lip, float(f.lip))
+	_check(lip < 1e8, "No kicker lip for ski follow test")
+	if lip >= 1e8:
+		return
+	var z := lip - 0.2
+	s.respawn(t.course_point(z, 0.0), atan2(t.center_slope(z), 1.0), 0.0)
+	s.update_visual(1.0, 1.0 / 60.0)
+	s.update_visual(1.0, 1.0 / 60.0)
+	var root_fwd_y := s._pose_transform().basis.z.y
+	for ski: Node3D in [s.ski_l, s.ski_r]:
+		var xf := ski.global_transform
+		var margin := 1e9
+		for i in 25:
+			var q: Vector3 = xf * Vector3(0.0, 0.003, -0.72 + 0.06 * i)
+			margin = minf(margin, q.y - t.height(q.x, q.z))
+		_check(margin > -0.002, "Ski sank into the snow at the lip (%.4f m)" % margin)
+		_check(absf(xf.basis.y.dot(t.normal(xf.origin.x, xf.origin.z))) > 0.97,
+			"Ski up axis does not follow the local terrain normal")
+		_check(xf.basis.z.y < root_fwd_y - 0.05, "Ski did not pitch over the lip chord")
+	# On a cross-slope the two skis sit at their own heights.
+	s.respawn(t.course_point(87.0, 0.0), atan2(t.center_slope(87.0), 1.0), 0.0)
+	s.update_visual(1.0, 1.0 / 60.0)
+	s.update_visual(1.0, 1.0 / 60.0)
+	_check(absf(s.ski_l.global_position.y - s.ski_r.global_position.y) > 0.002,
+		"Skis did not take independent terrain heights")
+	s.controls = true
 
 
 func _test_rails(s: Skier) -> void:

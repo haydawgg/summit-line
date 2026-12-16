@@ -50,6 +50,9 @@ func _ready() -> void:
 	_sounds["finish"] = _tone([523.25, 659.25, 783.99, 1046.5], 1.8, 0.16)
 	_sounds["miss"] = _tone([220.0, 233.0], 0.35, 0.22)
 	_sounds["bonus"] = _tone([987.77, 1318.5], 0.45, 0.18)
+	_sounds["coil"] = _whoosh(0.14, 520.0, 1500.0, 0.55)
+	_sounds["pump"] = _whoosh(0.18, 150.0, 420.0, 0.8)
+	_sounds["pop"] = _pop_sound()
 
 
 func play(name: String, vol_db := 0.0, pitch := 1.0) -> void:
@@ -142,6 +145,40 @@ func _flap() -> AudioStreamWAV:
 		lp += (w - lp) * 0.25
 		var env := exp(-t * 40.0) * (1.0 + 0.6 * sin(t * 180.0))
 		s[i] = (lp * 0.9 + sin(TAU * 140.0 * t) * 0.3) * env * 0.6
+	return _wav(s)
+
+
+func _whoosh(dur: float, f0: float, f1: float, amt: float) -> AudioStreamWAV:
+	var n := int(dur * RATE)
+	var s := PackedFloat32Array()
+	s.resize(n)
+	var lp := 0.0
+	var ph := 0.0
+	for i in n:
+		var t := float(i) / RATE
+		var u := clampf(t / dur, 0.0, 1.0)
+		var env := sin(u * PI)
+		ph += TAU * lerpf(f0, f1, u) / RATE
+		var w := randf() * 2.0 - 1.0
+		lp += (w - lp) * lerpf(0.08, 0.4, u)
+		s[i] = (sin(ph) * 0.32 + lp * 0.85) * env * env * amt
+	return _wav(s)
+
+
+func _pop_sound() -> AudioStreamWAV:
+	var n := int(0.2 * RATE)
+	var s := PackedFloat32Array()
+	s.resize(n)
+	var lp := 0.0
+	var ph := 0.0
+	for i in n:
+		var t := float(i) / RATE
+		var f := lerpf(190.0, 70.0, minf(t / 0.09, 1.0))
+		ph += TAU * f / RATE
+		var w := randf() * 2.0 - 1.0
+		lp += (w - lp) * 0.2
+		var env := exp(-t * 22.0) * minf(t / 0.004, 1.0)
+		s[i] = (sin(ph) * 0.7 + lp * 0.9) * env * 0.8
 	return _wav(s)
 
 

@@ -15,6 +15,13 @@ const ASSIST_NAMES := ["PRO", "NORMAL", "EASY"]
 const QUALITY_NAMES := ["LOW", "MEDIUM", "HIGH"]
 const REPLAY_DIR := "user://replays"
 const LAST_REPLAY := "user://replays/last.replay"
+# Stick shaping: radial dead zone, a soft response curve around centre, and
+# light frame-rate-independent smoothing. Keyboard keys get the same ramp.
+const STICK_DEAD_LEG := 0.12
+const STICK_DEAD_UPPER := 0.10
+const STICK_CURVE := 1.35
+const STICK_SMOOTH := 30.0
+const RUMBLE_FRAME := 0.08
 
 var terrain: Terrain
 var skier: Skier
@@ -100,6 +107,15 @@ var _record_path := ""
 # Jump telemetry (F7 overlay, and the console with --telemetry or autoplay).
 var jump_log: Array[Dictionary] = []
 var _telemetry_print := false
+# Shaped stick state (kept across ticks for smoothing; reset on spawn).
+var _shaped_l := Vector2.ZERO
+var _shaped_r := Vector2.ZERO
+# Gamepad rumble: short event pulses over a gentle continuous grip/rail buzz.
+var _rumble_pw := 0.0
+var _rumble_ps := 0.0
+var _rumble_pt := 0.0
+var _rumble_pd := 0.0
+var _rumble_on := false
 
 
 func _ready() -> void:
@@ -138,6 +154,10 @@ func _ready() -> void:
 	skier.trick_done.connect(_on_trick)
 	skier.fence_hit.connect(_on_fence)
 	skier.jump_report.connect(_on_jump_report)
+	skier.popped.connect(_on_popped)
+	skier.coil_released.connect(_on_coil_released)
+	skier.pumped.connect(_on_pumped)
+	skier.landed.connect(_on_landed)
 	skier.took_off.connect(func():
 		if autopilot:
 			var v := skier.vel
@@ -287,7 +307,7 @@ func _setup_input() -> void:
 
 func _action(name: String, keys: Array, buttons: Array, axes: Array) -> void:
 	if not InputMap.has_action(name):
-		InputMap.add_action(name, 0.15)
+		InputMap.add_action(name, 0.06)
 	for k in keys:
 		var e := InputEventKey.new()
 		e.physical_keycode = k
@@ -470,6 +490,11 @@ func _reset_run() -> void:
 	has_marker = false
 	checkpoint_z = START_Z
 	_start_args = []
+	_shaped_l = Vector2.ZERO
+	_shaped_r = Vector2.ZERO
+	_rumble_pw = 0.0
+	_rumble_ps = 0.0
+	_rumble_pt = 0.0
 	skier.controls = false
 	skier.respawn(terrain.course_point(START_Z, 0.0), 0.0, 0.0)
 	skier.update_visual()
@@ -649,6 +674,8 @@ func _finish() -> void:
 
 func _respawn() -> void:
 	respawn_t = -1.0
+	_shaped_l = Vector2.ZERO
+	_shaped_r = Vector2.ZERO
 	var spd := float(SPAWN_SPEEDS[spawn_i])
 	if mode == Mode.PARK and has_marker:
 		skier.respawn(marker_pos, marker_yaw, spd, spawn_switch)
@@ -698,6 +725,7 @@ func _on_crash() -> void:
 	hud.combo(0, 0)
 	sfx.play("crash", 0.0)
 	cam.add_trauma(0.8)
+	_rumble(0.55, 0.95, 0.45)
 	if autopilot:
 		print("CRASH z=%.1f speed=%.1f  %s" % [skier.pos.z, skier.speed * 3.6, skier.crash_reason])
 
@@ -711,6 +739,7 @@ func _on_rag_impact(at: Vector3, strength: float) -> void:
 	var cam_d := cam.global_position.distance_to(at)
 	sfx.play("land", linear_to_db(clampf(strength / 9.0, 0.12, 0.9)) - cam_d * 0.15, randf_range(0.75, 0.95))
 	cam.add_trauma(clampf((strength - 3.0) / 25.0, 0.0, 0.3))
+	_rumble(clampf(strength / 22.0, 0.05, 0.4), clampf(strength / 14.0, 0.05, 0.5), 0.1)
 
 
 func _on_trick(info: Dictionary) -> void:
@@ -824,6 +853,88 @@ static func format_jump(j: Dictionary) -> String:
 func _on_fence(strength: float) -> void:
 	cam.add_trauma(clampf(strength / 12.0, 0.1, 0.6))
 	sfx.play("land", linear_to_db(clampf(strength / 10.0, 0.1, 0.8)), 1.4)
+	_rumble(clampf(strength / 25.0, 0.08, 0.45), clampf(strength / 15.0, 0.06, 0.5), 0.12)
+
+
+# ------------------------------------------------------------- feedback --
+
+func _on_popped(charge: float) -> void:
+	var c := clampf(charge, 0.0, 1.0)
+	_rumble(0.16 + 0.22 * c, 0.12 + 0.30 * c, 0.09)
+	sfx.play("pop", -8.0 + 4.0 * c, 0.92 + 0.22 * c)
+
+
+func _on_coil_released(charge: float) -> void:
+	var c := clampf(charge, 0.0, 1.0)
+	if c < 0.05:
+		return
+	_rumble(0.08 + 0.14 * c, 0.05 + 0.16 * c, 0.07)
+	sfx.play("coil", -12.0 + 5.0 * c, 0.9 + 0.3 * c)
+
+
+func _on_pumped(power: float) -> void:
+	var p := clampf(power, 0.0, 1.0)
+	_rumble(0.15 + 0.20 * p, 0.12 + 0.25 * p, 0.09)
+	sfx.play("pump", -10.0 + 4.0 * p, 0.9 + 0.2 * p)
+
+
+func _on_landed(impact: float, clean: bool) -> void:
+	var k := clampf(impact / 15.0, 0.0, 1.0)
+	var w := 0.12 + 0.30 * k
+	var s := 0.10 + 0.50 * k
+	if not clean:
+		w += 0.12
+		s += 0.18
+	_rumble(w, s, 0.12 + 0.14 * k + (0.08 if not clean else 0.0))
+
+
+## Queue a short haptic pulse; a stronger or longer-remaining pulse wins.
+func _rumble(weak: float, strong: float, duration: float) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var cur := maxf(_rumble_pw, _rumble_ps) * clampf(_rumble_pt / maxf(_rumble_pd, 0.001), 0.0, 1.0)
+	if _rumble_pt > 0.0 and maxf(weak, strong) < cur:
+		return
+	_rumble_pw = clampf(weak, 0.0, 1.0)
+	_rumble_ps = clampf(strong, 0.0, 1.0)
+	_rumble_pd = maxf(duration, 0.02)
+	_rumble_pt = _rumble_pd
+
+
+func _stop_rumble() -> void:
+	if _rumble_on and DisplayServer.get_name() != "headless":
+		Input.stop_joy_vibration(0)
+	_rumble_on = false
+
+
+## Drive the gamepad: pulses fade out over a gentle buzz from edge grip,
+## skidding and rail balance.
+func _update_rumble(delta: float) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var k := 0.0
+	if _rumble_pt > 0.0:
+		_rumble_pt = maxf(0.0, _rumble_pt - delta)
+		k = clampf(_rumble_pt / maxf(_rumble_pd, 0.001), 0.0, 1.0)
+	var w := _rumble_pw * k
+	var s := _rumble_ps * k
+	if state == State.RACE and not skier.is_crashed:
+		if skier.grounded:
+			var sp := clampf(skier.speed / 8.0, 0.0, 1.0)
+			var grip := clampf(absf(skier.lat_acc) / 26.0, 0.0, 1.0) * sp
+			var slide := clampf(skier.skid, 0.0, 1.0) * sp
+			w = maxf(w, 0.05 * grip + 0.28 * slide)
+			s = maxf(s, 0.04 * grip + 0.36 * slide)
+		elif skier.on_rail:
+			var bal := clampf(absf(skier.rail_bal) / 0.5, 0.0, 1.0)
+			w = maxf(w, 0.05 + 0.15 * bal)
+			s = maxf(s, 0.04 + 0.10 * bal)
+	if w > 0.01 or s > 0.01:
+		Input.start_joy_vibration(0, clampf(w, 0.0, 1.0), clampf(s, 0.0, 1.0), RUMBLE_FRAME)
+		_rumble_on = true
+	elif _rumble_on:
+		Input.stop_joy_vibration(0)
+		_rumble_on = false
 
 
 # ------------------------------------------------------------- per frame --
@@ -953,7 +1064,7 @@ func _tick(delta: float) -> void:
 		if _play != null:
 			_play.play(_run_tick, skier)
 		else:
-			_read_controls()
+			_read_controls(delta)
 			if _rec != null:
 				_rec.record(_run_tick, skier)
 		var previous := skier.pos
@@ -971,6 +1082,7 @@ func _tick(delta: float) -> void:
 
 func _process(delta: float) -> void:
 	if paused:
+		_stop_rumble()
 		return
 	# Bound catch-up after loading or a stall, retaining fractional ticks.
 	delta = minf(delta, 0.1)
@@ -978,7 +1090,7 @@ func _process(delta: float) -> void:
 	while _accumulator + 1e-10 >= SUBSTEP:
 		_accumulator -= SUBSTEP
 		_tick(SUBSTEP)
-	skier.update_visual(clampf(_accumulator / SUBSTEP, 0.0, 1.0))
+	skier.update_visual(clampf(_accumulator / SUBSTEP, 0.0, 1.0), delta)
 	_update_trails()
 	if _film != "":
 		_film_camera()
@@ -997,6 +1109,7 @@ func _process(delta: float) -> void:
 	hud.update_park(score, combo_t / COMBO_WINDOW, float(SPAWN_SPEEDS[spawn_i]) * 3.6, has_marker, spawn_switch)
 	hud.update_overlay(skier)
 	sfx.update(skier.speed, skier.grounded, skier.skid, skier.lat_acc, skier.is_crashed)
+	_update_rumble(delta)
 	_automation()
 
 
@@ -1016,14 +1129,35 @@ func _film_camera() -> void:
 	cam.fixed_to = f
 
 
-func _read_controls() -> void:
+## Shape one raw stick vector: radial dead zone, soft curve near centre, full
+## deflection at the rim. Keeping it radial makes diagonals feel the same as
+## single axes.
+static func shape_stick(raw: Vector2, dead: float, curve := STICK_CURVE) -> Vector2:
+	var mag := raw.length()
+	if mag <= dead:
+		return Vector2.ZERO
+	var scaled := clampf((mag - dead) / (1.0 - dead), 0.0, 1.0)
+	return raw / mag * pow(scaled, curve)
+
+
+## Frame-rate-independent exponential smoothing for one stick vector.
+static func smooth_stick(current: Vector2, target: Vector2, dt: float, rate := STICK_SMOOTH) -> Vector2:
+	return current.lerp(target, 1.0 - exp(-rate * dt))
+
+
+func _read_controls(dt := SUBSTEP) -> void:
 	if autopilot:
 		_autopilot()
 		return
-	skier.in_lx = Input.get_axis("lower_left", "lower_right")
-	skier.in_ly = Input.get_axis("lower_back", "lower_fwd")
-	skier.in_rx = Input.get_axis("upper_left", "upper_right")
-	skier.in_ry = Input.get_axis("upper_back", "upper_fwd")
+	# Shape the sticks so the centre is fine and keyboard keys ramp in smoothly.
+	var raw_l := Vector2(Input.get_axis("lower_left", "lower_right"), Input.get_axis("lower_back", "lower_fwd"))
+	var raw_r := Vector2(Input.get_axis("upper_left", "upper_right"), Input.get_axis("upper_back", "upper_fwd"))
+	_shaped_l = smooth_stick(_shaped_l, shape_stick(raw_l, STICK_DEAD_LEG), dt)
+	_shaped_r = smooth_stick(_shaped_r, shape_stick(raw_r, STICK_DEAD_UPPER), dt)
+	skier.in_lx = _shaped_l.x
+	skier.in_ly = _shaped_l.y
+	skier.in_rx = _shaped_r.x
+	skier.in_ry = _shaped_r.y
 	skier.in_pop = Input.get_action_strength("pop")
 	skier.in_tuck = Input.get_action_strength("tuck")
 	skier.in_brake = Input.get_action_strength("brake")
