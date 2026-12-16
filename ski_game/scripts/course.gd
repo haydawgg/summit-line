@@ -14,6 +14,7 @@ var gates: Array[Dictionary] = []
 var _flag_shader: Shader
 var _pole_red: StandardMaterial3D
 var _pole_blue: StandardMaterial3D
+var _sign_font: SystemFont
 
 
 func build(t: Terrain) -> void:
@@ -96,6 +97,7 @@ func _build_gates() -> void:
 	var poles := {true: [] as Array[Transform3D], false: [] as Array[Transform3D]}
 	var panels: Array[Transform3D] = []
 	var colors: Array[Color] = []
+	var gate_ends := _edge_mask(1, 22)
 	while z < Terrain.COURSE_LEN - 70.0:
 		var near_kicker := false
 		for k in Terrain.KICKERS:
@@ -106,8 +108,10 @@ func _build_gates() -> void:
 			var d := clampf(side * rng.randf_range(5.0, 9.5), -hw + 6.0, hw - 6.0)
 			var red := gates.size() % 2 == 0
 			_make_gate(z, d, red, poles[red], panels, colors)
-			gates.append({"z": z, "d": d, "red": red,
-					"center": terrain.course_point(z, d), "forward": terrain.course_dir(z)})
+			var center := terrain.course_point(z, d)
+			# Paint just the two ends of the actual timing line inside the poles.
+			_paint(gate_ends, RED if red else BLUE, Transform3D(_frame(z), center), GATE_HALF * 2.0, 1.05)
+			gates.append({"z": z, "d": d, "red": red, "center": center, "forward": terrain.course_dir(z)})
 			side = -side
 		z += rng.randf_range(46.0, 60.0)
 	_batch(pole_mesh, _pole_red, poles[true])
@@ -209,10 +213,11 @@ func _label(text: String, size: int, col: Color) -> Label3D:
 	l.modulate = col
 	l.outline_size = 0
 	l.double_sided = false
-	var f := SystemFont.new()
-	f.font_names = PackedStringArray(["Segoe UI Black", "Segoe UI", "Arial Black", "Arial"])
-	f.font_weight = 900
-	l.font = f
+	if _sign_font == null:
+		_sign_font = SystemFont.new()
+		_sign_font.font_names = PackedStringArray(["Segoe UI Black", "Segoe UI", "Arial Black", "Arial", "DejaVu Sans"])
+		_sign_font.font_weight = 900
+	l.font = _sign_font
 	return l
 
 
@@ -336,48 +341,120 @@ func _build_finish_flags(end_z: float) -> void:
 	_batch(banner, _flag_mat(2.5), banners, colors)
 
 
+# -------------------------------------------------------------- wayfinding --
+
+# A single projector per feature, not a decal for every dash. The centre
+# stays clear for the skier, tracks and shadows. Reuse each mask downhill.
+func _edge_mask(pairs: int, stroke: int) -> ImageTexture:
+	var image := Image.create(128, 96, false, Image.FORMAT_RGBA8)
+	image.fill(Color(1, 1, 1, 0))
+	var step := 96 / pairs
+	for i in pairs:
+		for x: int in [0, 128 - stroke]:
+			image.fill_rect(Rect2i(x, i * step + step / 4, stroke, step / 2), Color.WHITE)
+	image.generate_mipmaps()
+	return ImageTexture.create_from_image(image)
+
+
+func _paint(mask: Texture2D, color: Color, frame: Transform3D, width: float, length: float) -> void:
+	var dye := Decal.new()
+	dye.cull_mask = SNOW_LAYERS
+	dye.size = Vector3(width, 3.0, length)
+	dye.texture_albedo = mask
+	dye.modulate = Color(color, 0.85)
+	dye.transform = frame
+	dye.distance_fade_enabled = true
+	dye.distance_fade_begin = 95.0
+	dye.distance_fade_length = 25.0
+	add_child(dye)
+
+
+# Tilt the projector down the pitch, including steep landing faces.
+func _corridor(mask: Texture2D, color: Color, a: Vector3, b: Vector3, width: float) -> void:
+	var along := a.direction_to(b)
+	var across := Vector3.UP.cross(along).normalized()
+	var slope := Basis(across, along.cross(across), along)
+	_paint(mask, color, Transform3D(slope, (a + b) * 0.5), width, a.distance_to(b))
+
+
+# Face uphill and keep the boards outside a fork so the gap between lines
+# stays open. The headline identifies the feature; the second line tells
+# you what to prepare for. Neither reading depends on colour.
+func _approach_board(z: float, d: float, clearance: float, title: String, detail: String,
+		accent: Color) -> Transform3D:
+	var side := -1.0 if d < -0.1 else 1.0
+	var ground := terrain.course_point(z, d + side * clearance)
+	var frame := Transform3D(_frame(z) * Basis(Vector3.UP, PI), ground + Vector3.UP * 1.55)
+	var heading := _label(title, 76, accent)
+	var caption := _label(detail, 40, Color.WHITE)
+	for label: Label3D in [heading, caption]:
+		# The system fallback font may be wider than the preferred face.
+		var width := label.font.get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, label.font_size).x
+		label.pixel_size = minf(label.pixel_size, 2.06 / maxf(width, 1.0))
+		label.transform = frame.translated_local(Vector3(0, 0.21 if label == heading else -0.39, 0.055))
+		label.visibility_range_end = 115.0
+		add_child(label)
+	return frame
+
+
 # ------------------------------------------------------------------- park --
 
 func _build_park() -> void:
-	var dye := _solid_tex(Color(0.1, 0.32, 0.95, 0.85))
-	var sign_mat := _mat(Color(0.08, 0.09, 0.12), 0.5)
+	var line := _solid_tex(Color.WHITE)
+	var landing := _edge_mask(3, 5)
+	var box_entry := _edge_mask(2, 12)
+	var rail_entry := _edge_mask(3, 12)
+	var boards: Array[Transform3D] = []
 	for f in terrain.features:
 		if f.kind != "kicker":
 			continue
 		var lip: float = f.lip
 		var d: float = f.d
 		var w: float = f.w
-		# dye lines on the lip and on the knuckle
-		for zoff: float in [-0.25, float(f.t) + 0.5]:
-			var p := terrain.course_point(lip + zoff, d)
-			var dcl := Decal.new()
-			dcl.cull_mask = SNOW_LAYERS
-			dcl.size = Vector3(w, 6.0, 0.3)
-			dcl.texture_albedo = dye
-			dcl.transform = Transform3D(_frame(lip), p + Vector3.UP * 1.5)
-			add_child(dcl)
-		# size sign beside the approach
-		var sp := terrain.course_point(lip - float(f.lr) - 6.0, d + w * 0.5 + 1.5)
-		var post := MeshInstance3D.new()
-		var pm := BoxMesh.new()
-		pm.size = Vector3(0.9, 0.9, 0.08)
-		post.mesh = pm
-		post.material_override = sign_mat
-		post.position = sp + Vector3.UP * 1.4
-		add_child(post)
-		var stick := MeshInstance3D.new()
-		var sm := CylinderMesh.new()
-		sm.top_radius = 0.03
-		sm.bottom_radius = 0.03
-		sm.height = 1.4
-		stick.mesh = sm
-		stick.material_override = sign_mat
-		stick.position = sp + Vector3.UP * 0.6
-		add_child(stick)
-		var l := _label(String(f.size), 60, Color(1.0, 0.82, 0.2))
-		l.position = sp + Vector3(0, 1.4, -0.05)
-		l.rotation = Vector3(0, PI, 0)
-		add_child(l)
+		var deck_end := lip + float(f.t)
+		# The takeoff and deck edges are constant-z cuts in the height field,
+		# not perpendicular to the winding course centreline.
+		for z: float in [lip, deck_end]:
+			_paint(line, BLUE, Transform3D(Basis.IDENTITY, terrain.course_point(z, d)), w, 0.3)
+		# Frame only the pitched landing, not the table, knuckle or runout.
+		var start := deck_end + Terrain.KNUCKLE
+		_corridor(landing, BLUE, terrain.course_point(start, d),
+				terrain.course_point(start + float(f.lin), d), w * 0.94)
+		boards.append(_approach_board(lip - 16.0, d, w * 0.5 + 2.0,
+				String(f.size), "%d m DECK" % int(f.t), Color(1.0, 0.82, 0.2)))
+
+	for r in terrain.rails:
+		if r.has("prev"):
+			continue  # The second half of a kink has no separate mount.
+		var a: Vector3 = r.a
+		var b: Vector3 = r.b
+		var box: bool = r.kind == "box"
+		var title := "BOX" if box else ("KINK" if r.has("next") else "RAIL")
+		var accent := Color(0.24, 1.0, 0.8) if box else Color(1.0, 0.52, 0.2)
+		boards.append(_approach_board(a.z - 16.0, a.x - terrain.center_x(a.z), 3.6,
+				title, "RIDE ON" if box else "OLLIE", accent))
+		# Extend the actual top line uphill: a clean approach should be
+		# parallel to the first rail segment, not the bend in the piste.
+		var axis := Vector3(b.x - a.x, 0.0, b.z - a.z).normalized()
+		var start := a - axis * 15.0
+		var end := a - axis * 1.0
+		_corridor(box_entry if box else rail_entry,
+				Color(0.02, 0.55, 0.48) if box else Color(0.96, 0.32, 0.05),
+				terrain.point(start.x, start.z), terrain.point(end.x, end.z), 2.2)
+
+	var board_mesh := BoxMesh.new()
+	board_mesh.size = Vector3(2.3, 1.46, 0.08)
+	var posts: Array[Transform3D] = []
+	for frame in boards:
+		posts.append(frame.translated_local(Vector3.DOWN * 1.2))
+	var pole := CylinderMesh.new()
+	pole.top_radius = 0.045
+	pole.bottom_radius = 0.045
+	pole.height = 1.3
+	pole.radial_segments = 8
+	var sign_mat := _mat(Color(0.055, 0.085, 0.15), 0.65)
+	_batch(board_mesh, sign_mat, boards)
+	_batch(pole, sign_mat, posts)
 	_build_rails()
 
 
