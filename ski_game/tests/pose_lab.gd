@@ -146,11 +146,19 @@ func _place_ground() -> void:
 	var n := _terrain.normal(p.x, p.z)
 	var q := Quaternion(Vector3.UP, n)
 	var gp := _terrain.point(p.x, p.z) - n * 0.04
+	# Flight fixtures take off in place, then advance the pose clock only.
+	# Leave room below both boots so pitched tips and tails stay visible.
+	if _skier.airborne:
+		gp -= n * 0.85
 	_ground.transform = Transform3D(Basis(q), gp)
 
 
 func _frame_camera(view: String) -> void:
 	var f := _skier.render_focus
+	# The folded rider sits below the flight focus. Fit the lowest free
+	# tip and tail with a fixed offset shared by every grab and both rigs.
+	if _skier.grab_name != "":
+		f -= Vector3.UP * 0.34
 	var fwd := _terrain.course_dir(_skier.pos.z)
 	fwd.y = 0.0
 	if fwd.length_squared() < 0.0001:
