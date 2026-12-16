@@ -40,6 +40,7 @@ func _run() -> void:
 	game.autopilot = false
 	_test_trick_classes()
 	_test_input_shaping()
+	_test_park_stance()
 	_test_quality()
 	_test_terrain_lod()
 	_test_pop(game.skier)
@@ -214,6 +215,42 @@ func _test_input_shaping() -> void:
 	for i in 6:
 		r = Game.smooth_stick(r, Vector2.RIGHT, 1.0 / 240.0)
 	_check(r.x > 0.1 and r.x < 0.9, "Stick smoothing did not ramp a step input")
+
+
+## A park stance selected before the drop applies immediately, survives the
+## first tick and replays from the same downhill heading.
+func _test_park_stance() -> void:
+	var stance := InputEventKey.new()
+	stance.physical_keycode = KEY_Z
+	stance.pressed = true
+	game._start_countdown()
+	game._unhandled_input(stance)
+	_check(game.skier.riding_switch and game.skier.speed == 0.0, "Countdown ignored switch stance")
+	game._unhandled_input(stance)
+	_check(not game.skier.riding_switch, "Countdown did not return to regular")
+	game._unhandled_input(stance)
+	game.count_t = 0.0
+	game.count_n = 0
+	for i in 60:
+		game._process(1.0 / 60.0)
+	_check(game.skier.riding_switch and game.skier.vel.z > 0.0
+			and game.skier._ground_basis().z.dot(game.skier.vel.normalized()) < -0.99,
+			"Switch drop-in must face uphill and travel downhill")
+	var live := _snapshot()
+	# A change after the start is for the next spawn, not an instant 180.
+	game._unhandled_input(stance)
+	_check(game.skier.riding_switch and not game.spawn_switch, "Stance flipped mid-run")
+	game._reset_run()
+	var replay := Replay.load_file(Game.LAST_REPLAY)
+	_check(replay != null and replay.header.start[3], "Recording lost the starting switch stance")
+	if replay != null:
+		game.start_replay(replay)
+		for i in 60:
+			game._process(1.0 / 60.0)
+		_check(game.skier.riding_switch and _snapshot() == live, "Switch replay diverged")
+	game._reset_run()
+	game.spawn_switch = false
+	game._enter_title()
 
 
 func _test_quality() -> void:
