@@ -6,6 +6,7 @@ enum State { TITLE, COUNTDOWN, RACE, FINISHED }
 enum Mode { RACE, PARK }
 
 const START_Z := -12.0
+const START_YAW := 0.0
 const MISS_PENALTY := 2.0
 const SUBSTEP := 1.0 / 240.0
 const SAVE_PATH := "user://summit_line.cfg"
@@ -534,7 +535,7 @@ func _reset_run() -> void:
 	_rumble_ps = 0.0
 	_rumble_pt = 0.0
 	skier.controls = false
-	skier.respawn(terrain.course_point(START_Z, 0.0), 0.0, 0.0)
+	skier.respawn(terrain.course_point(START_Z, 0.0), START_YAW, 0.0)
 	skier.update_visual()
 	trails.clear_all()
 	hud.hide_finish()
@@ -568,8 +569,14 @@ func _switch_mode() -> void:
 	_switching = false
 
 
+func _preview_stance() -> void:
+	if mode == Mode.PARK and _start_args.is_empty() and skier.riding_switch != spawn_switch:
+		skier.respawn(skier.pos, START_YAW, 0.0, spawn_switch)
+
+
 func _start_countdown() -> void:
 	state = State.COUNTDOWN
+	_preview_stance()
 	hud.show_title(false, mode == Mode.PARK)
 	cam.mode = ChaseCam.Mode.CHASE
 	cam.frame_offset = 0.0
@@ -586,8 +593,11 @@ func _go() -> void:
 		# Sample the controls first: a pop held through the countdown is blocked
 		# by respawn, and the replay must start from the same inputs.
 		_read_controls()
-		_start_args = [skier.pos, skier.yaw, spd, false, Replay.sample(skier)]
-		skier.respawn(skier.pos, skier.yaw, spd)
+		# The stance preview may face uphill. Live and replay starts both
+		# need the downhill travel heading, not the direction the skis face.
+		var switch := spawn_switch and mode == Mode.PARK
+		_start_args = [skier.pos, START_YAW, spd, switch, Replay.sample(skier)]
+		skier.respawn(skier.pos, START_YAW, spd, switch)
 	_begin_recording()
 	hud.countdown("GO" if mode == Mode.RACE else "DROP IN")
 	sfx.play("go", -4.0)
@@ -626,7 +636,10 @@ func _run_event(name: String) -> void:
 		"marker": _set_marker()
 		"spawn_faster": spawn_i = mini(spawn_i + 1, SPAWN_SPEEDS.size() - 1)
 		"spawn_slower": spawn_i = maxi(spawn_i - 1, 0)
-		"stance": spawn_switch = not spawn_switch
+		"stance":
+			spawn_switch = not spawn_switch
+			if state == State.COUNTDOWN:
+				_preview_stance()
 		"assist":
 			assist = (assist + 1) % ASSIST_NAMES.size()
 			skier.assist = assist
