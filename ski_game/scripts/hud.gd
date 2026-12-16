@@ -467,7 +467,7 @@ func _build_title() -> void:
 		["RT  hold · release", "tuck — absorb rollers and landings, let go to extend and pump; quicker air spin"],
 		["LB / RB + left stick", "grab — tip, tail, safety, mute, japan, blunt, both = truck driver"],
 		["sticks opposite", "shifty"],
-		["B · Y · X", "hockey stop · respawn · set marker"],
+		["B · Y · X", "hockey stop / rail switch-up · respawn · set marker"],
 		["D-PAD", "← → spawn speed   ↓ switch stance   ↑ landing assist"],
 	]
 	for ln in lines:
