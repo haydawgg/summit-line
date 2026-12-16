@@ -13,6 +13,8 @@ const COMBO_WINDOW := 2.6
 const SPAWN_SPEEDS := [0.0, 4.0, 8.0, 12.0, 16.0]
 const ASSIST_NAMES := ["PRO", "NORMAL", "EASY"]
 const QUALITY_NAMES := ["LOW", "MEDIUM", "HIGH"]
+const REPLAY_DIR := "user://replays"
+const LAST_REPLAY := "user://replays/last.replay"
 
 var terrain: Terrain
 var skier: Skier
@@ -84,10 +86,29 @@ var _debug_rails := false
 var _camview: Array = []
 var _film := ""
 var _quality_override := -1
+# Replays: the run being recorded, the last finished one, and playback.
+var _rec: Replay
+var last_replay: Replay
+var _play: Replay
+var _run_tick := 0
+var _start_args := []
+var _replay_path := ""
+var _record_path := ""
+# Jump telemetry (F7 overlay, and the console with --telemetry or autoplay).
+var jump_log: Array[Dictionary] = []
+var _telemetry_print := false
 
 
 func _ready() -> void:
 	_parse_args()
+	# Load a replay before building the world so it builds only the right mode.
+	var replay: Replay = null
+	if _replay_path != "":
+		replay = Replay.load_file(_replay_path)
+		if replay == null:
+			push_error("Could not load replay " + _replay_path)
+		else:
+			mode = int(replay.header.mode)
 	_setup_input()
 	noise_tex = _noise_tex(0.012, 5, 512, false, 3)
 	_setup_environment()
@@ -113,6 +134,7 @@ func _ready() -> void:
 	skier.rag_impact.connect(_on_rag_impact)
 	skier.trick_done.connect(_on_trick)
 	skier.fence_hit.connect(_on_fence)
+	skier.jump_report.connect(_on_jump_report)
 	skier.took_off.connect(func():
 		if autopilot:
 			var v := skier.vel
@@ -130,8 +152,12 @@ func _ready() -> void:
 	sfx = Sfx.new()
 	add_child(sfx)
 
+	if _telemetry_print:
+		hud.toggle_telemetry()
 	_build_world(mode)
 	_load_best()
+	if FileAccess.file_exists(LAST_REPLAY):
+		last_replay = Replay.load_file(LAST_REPLAY)
 	if _quality_override >= 0:
 		quality = _quality_override
 	_apply_quality()
@@ -143,11 +169,15 @@ func _ready() -> void:
 		count_n = 0
 	if start_z_override > -9999.0:
 		var z := start_z_override
-		skier.respawn(terrain.course_point(z, auto_lane), atan2(terrain.center_slope(z), 1.0), auto_speed)
+		_start_args = [terrain.course_point(z, auto_lane), atan2(terrain.center_slope(z), 1.0), auto_speed, false,
+			Replay.sample(skier)]
+		skier.respawn(_start_args[0], _start_args[1], _start_args[2])
 		checkpoint_z = z
 		while next_gate < course.gates.size() and course.gates[next_gate].z < z:
 			next_gate += 1
 		cam.snap()
+	if replay != null:
+		start_replay(replay)
 
 
 # ------------------------------------------------------------------ setup --
@@ -204,6 +234,12 @@ func _parse_args() -> void:
 				_camview = [Vector3(float(f[0]), float(f[1]), float(f[2])), Vector3(float(f[3]), float(f[4]), float(f[5]))]
 			"debugrails":
 				_debug_rails = true
+			"replay":
+				_replay_path = val
+			"record":
+				_record_path = val
+			"telemetry":
+				_telemetry_print = true
 			"quality":
 				_quality_override = clampi(int(val), 0, QUALITY_NAMES.size() - 1)
 
@@ -231,6 +267,9 @@ func _setup_input() -> void:
 	_action("overlay", [KEY_F1], [], [])
 	_action("speed_blur", [KEY_F2], [], [])
 	_action("quality", [KEY_F3], [], [])
+	_action("replay_watch", [KEY_F6], [], [])
+	_action("replay_save", [KEY_F5], [], [])
+	_action("telemetry", [KEY_F7], [], [])
 	_action("restart", [KEY_BACKSPACE], [JOY_BUTTON_BACK], [])
 	_action("start", [KEY_SPACE, KEY_ENTER], [JOY_BUTTON_A, JOY_BUTTON_START], [])
 	_action("mode_switch", [KEY_LEFT, KEY_RIGHT, KEY_TAB], [JOY_BUTTON_DPAD_LEFT, JOY_BUTTON_DPAD_RIGHT, JOY_BUTTON_LEFT_SHOULDER, JOY_BUTTON_RIGHT_SHOULDER], [])
@@ -402,6 +441,8 @@ func _build_world(m: int) -> void:
 # ------------------------------------------------------------ game flow --
 
 func _reset_run() -> void:
+	_end_recording()
+	_play = null
 	_accumulator = 0.0
 	race_time = 0.0
 	penalty = 0.0
@@ -420,6 +461,7 @@ func _reset_run() -> void:
 	best_trick_pts = 0
 	has_marker = false
 	checkpoint_z = START_Z
+	_start_args = []
 	skier.controls = false
 	skier.respawn(terrain.course_point(START_Z, 0.0), 0.0, 0.0)
 	skier.update_visual()
@@ -468,11 +510,105 @@ func _start_countdown() -> void:
 func _go() -> void:
 	state = State.RACE
 	skier.controls = true
-	if start_z_override <= -9999.0:
+	if _start_args.is_empty():
 		var spd := 3.5 if mode == Mode.RACE else float(SPAWN_SPEEDS[spawn_i]) + 2.0
+		# Sample the controls first: a pop held through the countdown is blocked
+		# by respawn, and the replay must start from the same inputs.
+		_read_controls()
+		_start_args = [skier.pos, skier.yaw, spd, false, Replay.sample(skier)]
 		skier.respawn(skier.pos, skier.yaw, spd)
+	_begin_recording()
 	hud.countdown("GO" if mode == Mode.RACE else "DROP IN")
 	sfx.play("go", -4.0)
+
+
+# ---------------------------------------------------------------- replays --
+
+func _begin_recording() -> void:
+	_rec = Replay.new()
+	_rec.header = {"mode": mode, "assist": assist, "spawn_i": spawn_i, "spawn_switch": spawn_switch,
+		"start": _start_args, "checkpoint_z": checkpoint_z, "next_gate": next_gate,
+		"has_marker": has_marker, "marker_pos": marker_pos, "marker_yaw": marker_yaw,
+		"date": Time.get_datetime_string_from_system()}
+	_run_tick = 0
+
+
+func _end_recording() -> void:
+	if _rec == null or _play != null:
+		_rec = null
+		return
+	if _rec.length > 0:
+		last_replay = _rec
+		var err := _rec.save(_record_path if _record_path != "" else LAST_REPLAY)
+		if err != OK:
+			push_error("Could not save replay: " + error_string(err))
+	_rec = null
+
+
+## Run-affecting actions go through here so a replay repeats them on the
+## same simulation tick.
+func _run_event(name: String) -> void:
+	if _rec != null and _play == null:
+		_rec.record_event(_run_tick, name)
+	match name:
+		"respawn": _respawn()
+		"marker": _set_marker()
+		"spawn_faster": spawn_i = mini(spawn_i + 1, SPAWN_SPEEDS.size() - 1)
+		"spawn_slower": spawn_i = maxi(spawn_i - 1, 0)
+		"stance": spawn_switch = not spawn_switch
+		"assist":
+			assist = (assist + 2) % 3
+			skier.assist = assist
+			hud.set_assist(ASSIST_NAMES[assist])
+
+
+## Play a recorded run from its first tick.
+func start_replay(r: Replay) -> void:
+	var h := r.header
+	if int(h.mode) != mode:
+		mode = int(h.mode)
+		_build_world(mode)
+	_reset_run()
+	assist = int(h.assist)
+	skier.assist = assist
+	hud.set_assist(ASSIST_NAMES[assist])
+	spawn_i = int(h.spawn_i)
+	spawn_switch = bool(h.spawn_switch)
+	checkpoint_z = float(h.checkpoint_z)
+	next_gate = int(h.next_gate)
+	has_marker = bool(h.get("has_marker", false))
+	marker_pos = h.get("marker_pos", Vector3.ZERO)
+	marker_yaw = float(h.get("marker_yaw", 0.0))
+	var st: Array = h.start
+	_start_args = st
+	Replay.apply(skier, st[4])
+	skier.respawn(st[0], st[1], st[2], st[3])
+	state = State.RACE
+	skier.controls = true
+	_play = r
+	last_replay = r
+	_play.rewind()
+	_run_tick = 0
+	hud.show_title(false, mode == Mode.PARK)
+	cam.mode = ChaseCam.Mode.CHASE
+	cam.frame_offset = 0.0
+	cam.snap()
+	hud.message("REPLAY", Color(0.6, 0.85, 1.0), 1.5)
+
+
+func save_replay_copy() -> void:
+	if last_replay == null:
+		hud.message("NO RUN TO SAVE", Color(1.0, 0.6, 0.5), 1.2)
+		return
+	var stamp := Time.get_datetime_string_from_system().replace(":", "-")
+	var path := "%s/run_%s.replay" % [REPLAY_DIR, stamp]
+	var err := last_replay.save(path)
+	if err != OK:
+		hud.message("REPLAY SAVE FAILED", Color(1.0, 0.6, 0.5), 1.2)
+		push_error("Could not save replay: " + error_string(err))
+		return
+	hud.message("REPLAY SAVED", Color(0.6, 0.85, 1.0), 1.2)
+	print("saved replay ", ProjectSettings.globalize_path(path))
 
 
 func _finish() -> void:
@@ -601,6 +737,62 @@ func _on_trick(info: Dictionary) -> void:
 			hud.trick_popup(res.name, 0, true)
 
 
+## Kicker lip (course z) the takeoff at p belongs to, or NAN on open snow.
+func lip_near(p: Vector3) -> float:
+	var lat := p.x - terrain.center_x(p.z)
+	var best := NAN
+	var best_d := INF
+	var lips: Array = []
+	if terrain.park:
+		for f in terrain.features:
+			if f.kind == "kicker" and absf(lat - float(f.d)) < float(f.w) * 0.5 + float(f.fall):
+				lips.append(float(f.lip))
+	elif absf(lat) < 10.0:
+		lips = Terrain.KICKERS
+	for lip in lips:
+		var dz := p.z - float(lip)
+		# From the ramp (up to 10 m short of the lip) to just off its end.
+		if dz > -10.0 and dz < 4.0 and absf(dz) < best_d:
+			best_d = absf(dz)
+			best = float(lip)
+	return best
+
+
+func _on_jump_report(info: Dictionary) -> void:
+	# Pop timing against the lip, in seconds: negative is early (popped on
+	# the ramp), positive is late (popped after the skis left the lip).
+	var lip := lip_near(info.pos) if info.source == "ground" else NAN
+	info["lip_dist"] = info.pos.z - lip if not is_nan(lip) else NAN
+	var timing := NAN
+	if float(info.pop) >= 0.0 and not is_nan(lip):
+		if float(info.late) > 0.0:
+			timing = float(info.late)
+		else:
+			timing = float(info.lip_dist) / maxf(float(info.speed), 0.5)
+	info["timing"] = timing
+	info["game_t"] = game_t
+	jump_log.append(info)
+	if jump_log.size() > 32:
+		jump_log.pop_front()
+	hud.set_jumps(jump_log)
+	if _telemetry_print or autopilot:
+		print(format_jump(info))
+
+
+static func format_jump(j: Dictionary) -> String:
+	var pop := "no pop"
+	if float(j.pop) >= 0.0:
+		pop = "pop=%.2f" % float(j.pop)
+		if not is_nan(float(j.timing)):
+			pop += " lip%+.3fs" % float(j.timing)
+	var out := "JUMP %s v=%.1f %.0fdeg %s wind=%+.2f/%.2f spin=%+.0fdeg/s flip=%+.0fdeg/s air=%.2f rot=%+.0f flips=%+.2f -> %s" % [
+		j.source, float(j.speed), float(j.angle), pop, float(j.wind), float(j.wind_peak),
+		float(j.spin_rate), float(j.flip_rate), float(j.air), float(j.spin), float(j.flip), String(j.result).to_upper()]
+	if j.has("tilt"):
+		out += " tilt=%.0f/%.0f yaw=%.0f/%.0f impact=%.1f" % [float(j.tilt), float(j.tol_tilt), float(j.yaw_err), float(j.tol_yaw), float(j.impact)]
+	return out
+
+
 func _on_fence(strength: float) -> void:
 	cam.add_trauma(clampf(strength / 12.0, 0.1, 0.6))
 	sfx.play("land", linear_to_db(clampf(strength / 10.0, 0.1, 0.8)), 1.4)
@@ -627,10 +819,34 @@ func _unhandled_input(event: InputEvent) -> void:
 		hud.message("GRAPHICS: " + QUALITY_NAMES[quality], Color(0.6, 0.85, 1.0), 1.2)
 		_save_config()
 		return
+	if event.is_action_pressed("telemetry"):
+		hud.toggle_telemetry()
+		return
+	if event.is_action_pressed("replay_save"):
+		save_replay_copy()
+		return
+	if event.is_action_pressed("replay_watch"):
+		if _play != null:
+			_reset_run()
+			_enter_title()
+		elif _rec != null and _rec.length > 0:
+			# Watching mid-run ends the run and plays it back.
+			_end_recording()
+			start_replay(last_replay)
+		elif last_replay != null:
+			start_replay(last_replay)
+		else:
+			hud.message("NO REPLAY YET", Color(1.0, 0.6, 0.5), 1.2)
+		return
 	if event.is_action_pressed("assist"):
-		assist = (assist + 2) % 3
-		skier.assist = assist
-		hud.set_assist(ASSIST_NAMES[assist])
+		if _play != null:
+			return
+		if state == State.RACE or state == State.FINISHED:
+			_run_event("assist")
+		else:
+			assist = (assist + 2) % 3
+			skier.assist = assist
+			hud.set_assist(ASSIST_NAMES[assist])
 		hud.message("LANDING ASSIST: " + ASSIST_NAMES[assist], Color(0.6, 0.85, 1.0), 1.2)
 		return
 	if state == State.TITLE:
@@ -653,18 +869,20 @@ func _unhandled_input(event: InputEvent) -> void:
 		hud.show_pause(false)
 		_reset_run()
 		_enter_title()
+	elif _play != null:
+		return  # a replay ignores gameplay input
 	elif event.is_action_pressed("respawn") and state == State.RACE:
-		_respawn()
+		_run_event("respawn")
 	elif event.is_action_pressed("marker") and mode == Mode.PARK:
-		_set_marker()
+		_run_event("marker")
 	elif event.is_action_pressed("spawn_faster"):
-		spawn_i = mini(spawn_i + 1, SPAWN_SPEEDS.size() - 1)
+		_run_event("spawn_faster")
 		hud.message("SPAWN SPEED %d km/h" % int(float(SPAWN_SPEEDS[spawn_i]) * 3.6), Color(0.6, 0.85, 1.0), 1.0)
 	elif event.is_action_pressed("spawn_slower"):
-		spawn_i = maxi(spawn_i - 1, 0)
+		_run_event("spawn_slower")
 		hud.message("SPAWN SPEED %d km/h" % int(float(SPAWN_SPEEDS[spawn_i]) * 3.6), Color(0.6, 0.85, 1.0), 1.0)
 	elif event.is_action_pressed("stance"):
-		spawn_switch = not spawn_switch
+		_run_event("stance")
 		hud.message("SPAWN " + ("SWITCH" if spawn_switch else "REGULAR"), Color(0.6, 0.85, 1.0), 1.0)
 	elif event.is_action_pressed("start") and state == State.FINISHED and orbit_t < 1.5:
 		_reset_run()
@@ -673,6 +891,14 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _tick(delta: float) -> void:
 	game_t += delta
+	if _play != null and (state == State.RACE or state == State.FINISHED):
+		for e in _play.events_at(_run_tick):
+			_run_event(e)
+		if _run_tick >= _play.length:
+			hud.message("END OF REPLAY", Color(0.6, 0.85, 1.0), 1.5)
+			_reset_run()
+			_enter_title()
+			return
 	match state:
 		State.COUNTDOWN:
 			count_t -= delta
@@ -695,10 +921,16 @@ func _tick(delta: float) -> void:
 	if state == State.RACE:
 		race_time += delta
 	if state == State.RACE or state == State.FINISHED:
-		_read_controls()
+		if _play != null:
+			_play.play(_run_tick, skier)
+		else:
+			_read_controls()
+			if _rec != null:
+				_rec.record(_run_tick, skier)
 		var previous := skier.pos
 		skier.step(delta)
 		_race_logic(delta, previous)
+		_run_tick += 1
 	else:
 		skier.idle(delta)
 	if mode == Mode.PARK and combo_t > 0.0 and skier.grounded:
@@ -873,6 +1105,17 @@ func _autopilot() -> void:
 		pass
 	var err := wrapf(desired - cur, -PI, PI)
 	skier.in_lx = clampf(-err * 3.5, -1.0, 1.0)
+	if auto_trick.has("butter"):
+		# Nose (1) or tail (-1) press, spinning on it.
+		skier.in_ly = float(auto_trick.butter)
+		skier.in_rx = float(auto_trick.get("spin", "0"))
+		return
+	if auto_trick.has("weave"):
+		# Linked turns for animation review: alternate edges every period.
+		skier.in_lx = 0.85 * signf(sin(game_t * TAU / float(auto_trick.weave)))
+		if absf(skier.pos.x - terrain.center_x(skier.pos.z)) > 14.0:
+			skier.in_lx = clampf(-err * 3.5, -1.0, 1.0)
+		return
 	if mode == Mode.RACE:
 		skier.in_tuck = 1.0 if absf(err) < 0.1 else 0.0
 		return
@@ -970,6 +1213,7 @@ func _automation() -> void:
 		shots.pop_front()
 		_take_shot()
 	if quit_at > 0.0 and game_t >= quit_at and not _taking_shot:
+		_end_recording()
 		get_tree().quit()
 
 

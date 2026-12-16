@@ -15,6 +15,8 @@ signal crashed
 signal took_off
 signal trick_done(info: Dictionary)
 signal fence_hit(strength: float)
+## One report per jump, from takeoff to touchdown (for tuning and the F7 overlay).
+signal jump_report(info: Dictionary)
 
 enum St { GROUND, AIR, RAIL, RAGDOLL }
 
@@ -168,7 +170,32 @@ var _rail_w := 0.0       # balance arms on rails, 0..1
 var _land_eta := 9.0     # seconds until touchdown, refreshed ten times a second
 var _eta_t := 0.0
 var _pop_power := 0.0
+# Telemetry for the jump in progress.
+var _jump := {}
+var _takeoff_pop := -1.0
+var _wind_peak := 0.0
 var _tweak := 0.0        # how far a held grab has been pulled into its tweak
+# Secondary motion: jolts the body feels (landings, bumps, turn changes)
+# throw the arms and poles off their pose, and the legs absorb them.
+var _pv := Vector3.ZERO      # velocity on the previous pose tick
+var _sf_lp := Vector3(0.0, G, 0.0)
+var _sway := Vector3.ZERO    # hand/pole offset, body frame (m)
+var _sway_v := Vector3.ZERO
+var _susp := 0.0             # extra hip drop from absorbing terrain (m)
+var _susp_v := 0.0
+var _counter := 0.0          # upper body turned toward the fall line (rad)
+var _plant_t := 1.0          # pole plant progress 0..1 (1 = idle)
+var _plant_side := 1.0       # +1 left hand, -1 right hand
+var _plant_pt := Vector3.ZERO
+var _plant_fixed := false
+var _edge_sign := 0.0
+var _push_w := 0.0           # double-pole push on the flat
+var _push_ph := 0.0
+var _still := 0.0            # standing still (idle life)
+var _sketch := 0.0           # how close the last landing came to a crash
+var _sketch_t := 9.0
+var _sketch_side := 1.0
+var _cheer_t := -1.0         # time since stopping at the finish (-1 = not)
 
 var crash_reason := ""
 var debug_rails := false
@@ -192,13 +219,13 @@ func _ready() -> void:
 
 func idle(dt: float) -> void:
 	_idle_t += dt
+	_still = move_toward(_still, 1.0, dt * 1.5)
 
 
 func step(dt: float) -> void:
 	_previous_focus = focus()
 	if not is_crashed:
 		_previous_transform = _pose_transform()
-	_idle_t = 0.0
 	_t += dt
 	_read_inputs(dt)
 	match state:
@@ -238,6 +265,8 @@ func _read_inputs(dt: float) -> void:
 		_br = 1.0
 	if state != St.AIR:
 		wind = move_toward(wind, _rx, dt * 4.5)
+		# How hard the rider wound up over the last moment (decays slowly).
+		_wind_peak = maxf(absf(wind), _wind_peak - dt * 1.5)
 	# Only an existing ground charge can be released during coyote time.
 	if not on or is_crashed or (airborne and (not _pop_held or _since_ground >= COYOTE)):
 		cancel_pop()
@@ -288,6 +317,7 @@ func _do_pop(c: float) -> void:
 	match state:
 		St.GROUND:
 			vel += ground_n * imp
+			_takeoff_pop = c
 			_takeoff()
 		St.RAIL:
 			vel += Vector3.UP * imp * 0.9
@@ -295,6 +325,9 @@ func _do_pop(c: float) -> void:
 		St.AIR:
 			if _since_ground < COYOTE:
 				vel += ground_n * imp
+				# A late pop, just after the skis left the snow.
+				_jump["pop"] = c
+				_jump["late"] = _since_ground
 				# re-aim the neutral rotation for the new, higher trajectory
 				var I := _inertia(tuck_s)
 				var keep := ang_mom - _neutral_L
@@ -429,6 +462,7 @@ func _takeoff() -> void:
 	var w_body := Vector3(_ry * FLIP_OPEN, -wind * SPIN_OPEN + _ground_yaw_rate * 0.7, _lx * ROLL_OPEN * cork)
 	ang_mom = body_basis * (I * w_body)
 	_add_neutral_rotation(I)
+	_open_jump("ground", wind)
 	takeoff_switch = riding_switch
 	spot = 0.0
 	_wx = w_body.x
@@ -514,6 +548,27 @@ func _add_neutral_rotation(I: Vector3) -> void:
 	_neutral_L = body_basis * (I * (body_basis.transposed() * w))
 	ang_mom += _neutral_L
 
+func _open_jump(source: String, wind_at: float) -> void:
+	var wb := (body_basis.transposed() * ang_mom) / _inertia(tuck_s)
+	var hv := Vector2(vel.x, vel.z).length()
+	_jump = {"source": source, "pos": pos, "speed": vel.length(),
+		"angle": rad_to_deg(atan2(vel.y, hv)), "pop": _takeoff_pop, "late": 0.0,
+		"wind": wind_at, "wind_peak": _wind_peak, "spin_rate": rad_to_deg(wb.y),
+		"flip_rate": rad_to_deg(wb.x), "tuck": tuck_s, "switch": riding_switch}
+	_takeoff_pop = -1.0
+
+
+func _close_jump(result: String, extra := {}) -> void:
+	if _jump.is_empty():
+		return
+	var info := _jump.duplicate()
+	info.merge({"result": result, "air": air_t, "spin": rad_to_deg(air_yaw),
+		"flip": air_flip / TAU, "max_tilt": air_max_tilt}, true)
+	info.merge(extra, true)
+	_jump = {}
+	jump_report.emit(info)
+
+
 func _grab_from_input() -> Array:
 	if not (in_grab_l or in_grab_r) or not controls:
 		return ["", 0]
@@ -593,6 +648,7 @@ func _step_air(dt: float) -> void:
 	var head := com + body_basis.y * 0.85
 	if head.y < terrain.height(head.x, head.z):
 		crash_reason = "head hit snow"
+		_close_jump("crash", {"reason": crash_reason})
 		_crash()
 		return
 	if _try_rail():
@@ -665,11 +721,20 @@ func _land(h: float) -> void:
 	if not _pending_rail.is_empty():
 		info["rail"] = _pending_rail
 		_pending_rail = {}
+	var landing := {"tilt": tilt, "tol_tilt": tol_t, "yaw_err": yaw_err, "tol_yaw": tol_y,
+		"impact": impact, "sketch": maxf(tilt / tol_t, yaw_err / tol_y)}
 	if tilt > tol_t or yaw_err > tol_y or impact > 15.0:
 		crash_reason = "landing tilt=%.0f/%.0f yaw=%.0f/%.0f impact=%.1f air=%.2f" % [tilt, tol_t, yaw_err, tol_y, impact, air_t]
+		landing["reason"] = crash_reason
+		_close_jump("crash", landing)
 		_crash()
 		return
 	var sketch := maxf(tilt / tol_t, yaw_err / tol_y)
+	_close_jump("clean" if sketch < 0.55 else "sketchy", landing)
+	# A near miss: arms windmill and the body wobbles while it recovers.
+	_sketch = clampf((sketch - 0.4) / 0.5, 0.0, 1.0)
+	_sketch_t = 0.0
+	_sketch_side = signf(up.dot(n.cross(body_basis.z))) if absf(up.dot(n.cross(body_basis.z))) > 0.01 else 1.0
 	pos.y = h
 	vel = vt * (1.0 - clampf((sketch - 0.4) * 0.5, 0.0, 0.35)) * (1.0 - clampf(impact / 40.0, 0.0, 0.2))
 	if ski.length() > 0.1:
@@ -741,6 +806,8 @@ func _try_rail() -> bool:
 			if fwd.length() > 0.1:
 				yaw = atan2(fwd.x, fwd.z)
 			var spin_on := air_yaw if state == St.AIR else 0.0
+			if state == St.AIR:
+				_close_jump("rail")
 			var feature := int(r.get("feature", i))
 			var same := not _pending_rail.is_empty() and int(_pending_rail.idx) == feature
 			cancel_pop()
@@ -828,6 +895,7 @@ func _rail_basis() -> Basis:
 
 
 func _leave_rail(popped: bool) -> void:
+	var pop_c := _pop_power
 	_rail_exit_t = 0.16 if popped else 0.28
 	if popped:
 		_extend_t = 0.0
@@ -852,6 +920,8 @@ func _leave_rail(popped: bool) -> void:
 		yaw_w = -wind * SPIN_OPEN * 0.8
 	var w_body := Vector3(_ry * FLIP_OPEN * 0.6, yaw_w, 0.0)
 	ang_mom = body_basis * (I * w_body)
+	_takeoff_pop = pop_c if popped else -1.0
+	_open_jump("rail", wind)
 	_wx = w_body.x
 	_wy = w_body.y
 	air_t = 0.0
@@ -871,6 +941,7 @@ func _leave_rail(popped: bool) -> void:
 func _crash() -> void:
 	if state == St.RAGDOLL:
 		return
+	_close_jump("crash", {"reason": crash_reason})
 	_pending_rail = {}
 	var w := Vector3.ZERO
 	if state == St.AIR:
@@ -939,6 +1010,24 @@ func respawn(p: Vector3, new_yaw: float, spd: float, switch := false) -> void:
 	_pose_grab = ""
 	_extend = 0.0
 	_extend_t = 9.0
+	_sf_lp = Vector3(0.0, G, 0.0)
+	_sway = Vector3.ZERO
+	_sway_v = Vector3.ZERO
+	_susp = 0.0
+	_susp_v = 0.0
+	_counter = 0.0
+	_plant_t = 1.0
+	_plant_fixed = false
+	_edge_sign = 0.0
+	_push_w = 0.0
+	_push_ph = 0.0
+	_still = 1.0 if spd < 0.3 else 0.0
+	_sketch = 0.0
+	_sketch_t = 9.0
+	_jump = {}
+	_takeoff_pop = -1.0
+	_wind_peak = 0.0
+	_cheer_t = -1.0
 	_tweak = 0.0
 	_lead = 0.0
 	_wrap = 0.0
@@ -969,6 +1058,7 @@ func respawn(p: Vector3, new_yaw: float, spd: float, switch := false) -> void:
 	rail_bal_v = 0.0
 	var hdir := Vector3(sin(new_yaw), 0.0, cos(new_yaw))
 	vel = (hdir - ground_n * hdir.dot(ground_n)).normalized() * spd
+	_pv = vel
 	riding_switch = switch
 	speed = spd
 	edge = 0.0
@@ -1602,11 +1692,12 @@ func _advance_pose(delta: float) -> void:
 	# Loading a flip on the approach: torso pitches, arms swing.
 	_load = lerpf(_load, _ry if grounded else 0.0, 1.0 - exp(-6.0 * delta))
 	_rail_w = move_toward(_rail_w, 1.0 if on_rail else 0.0, delta * 5.0)
+	_advance_secondary(delta)
 
 	var tw := 0.0
 	match state:
 		St.GROUND:
-			tw = wind * 1.15 + _lead
+			tw = wind * 1.15 + _lead + _counter
 		St.AIR:
 			tw = _lead - _shift * 0.15
 		St.RAIL:
@@ -1628,6 +1719,77 @@ func _advance_pose(delta: float) -> void:
 	# Once the hand has the ski, the rider pulls it into the tweak; it springs
 	# back as the grab is released.
 	_tweak = move_toward(_tweak, 1.0 if reaching and _grab_weight > 0.9 else 0.0, delta * (2.2 if reaching else 6.0))
+
+
+## Subtle, physically driven motion layered over the pose. Pose only:
+## nothing here feeds back into the simulation.
+func _advance_secondary(delta: float) -> void:
+	var b := _pose_transform().basis.orthonormalized()
+	# Specific force (what the rider feels), and its slow average; the
+	# difference is the jolt that throws loose limbs about.
+	var sf := (vel - _pv) / delta + Vector3(0.0, G, 0.0)
+	_pv = vel
+	sf = sf.limit_length(300.0)
+	_sf_lp = _sf_lp.lerp(sf, 1.0 - exp(-3.0 * delta))
+	var jolt := b.transposed() * (sf - _sf_lp)
+	# Arms: ~2.2 Hz, lightly damped, so they swing through and settle.
+	_sway_v += (-_sway * 196.0 - _sway_v * 9.8 - jolt * 0.8) * delta
+	_sway = (_sway + _sway_v * delta).limit_length(0.14)
+	# Legs: stiffer, better damped; push up on landing, give over bumps.
+	var leg := 1.0 if grounded or on_rail else 0.35
+	_susp_v += (-_susp * 144.0 - _susp_v * 14.4 + jolt.y * 0.45 * leg) * delta
+	_susp = clampf(_susp + _susp_v * delta, -0.05, 0.14)
+
+	# Upper body faces down the fall line while the skis carve across it;
+	# skidding or a hockey stop turns it right round to face the travel.
+	var counter := 0.0
+	var head := 0.0
+	if grounded and not riding_switch and speed > 1.5:
+		var fwd := Vector3(sin(yaw), 0.0, cos(yaw))
+		var fall := Vector3(ground_n.x, 0.0, ground_n.z)
+		if fall.length() > 0.02:
+			counter = clampf(fwd.signed_angle_to(fall, Vector3.UP) * 0.25, -0.3, 0.3)
+		var travel := Vector3(vel.x, 0.0, vel.z)
+		if travel.length() > 1.0:
+			var slip := clampf(skid * 1.4 + brake_s, 0.0, 1.0)
+			counter += clampf(fwd.signed_angle_to(travel, Vector3.UP), -1.4, 1.4) * 0.6 * slip
+		counter = clampf(counter, -0.95, 0.95)
+		# The eyes lead the turn.
+		head = clampf(_ground_yaw_rate * 0.2, -0.4, 0.4)
+	_counter = lerpf(_counter, counter, 1.0 - exp(-5.0 * delta))
+	if grounded and not riding_switch:
+		_head_yaw = lerpf(_head_yaw, head, 1.0 - exp(-4.0 * delta))
+
+	# Pole plants: a light touch on the new inside at each change of edge.
+	if grounded and absf(edge) > 0.3:
+		var sgn := signf(edge)
+		if _edge_sign != 0.0 and sgn != _edge_sign and _plant_t >= 1.0 and speed > 3.0 \
+				and speed < 26.0 and tuck_s < 0.4 and brake_s < 0.3 and not riding_switch:
+			_plant_t = 0.0
+			_plant_side = -sgn
+			_plant_fixed = false
+		_edge_sign = sgn
+	if _plant_t < 1.0:
+		_plant_t = minf(_plant_t + delta / 0.55, 1.0)
+		if not grounded:
+			_plant_t = 1.0
+		elif not _plant_fixed and _plant_t >= 0.38:
+			# The tip bites the snow here and stays put as the skier passes.
+			_plant_pt = _pose_transform() * Vector3(_plant_side * 0.48, 0.0, 1.2)
+			_plant_pt.y = terrain.height(_plant_pt.x, _plant_pt.z)
+			_plant_fixed = true
+
+	_sketch_t += delta
+	# Stopped at the finish: celebrate, then settle onto the poles.
+	if auto_brake and grounded and speed < 1.0:
+		_cheer_t = maxf(_cheer_t, 0.0) + delta
+	elif not auto_brake:
+		_cheer_t = -1.0
+	# Double-pole push whenever the skier is shoving along the flat.
+	var pushing := grounded and controls and not auto_brake and tuck_s > 0.5 and speed < 7.5
+	_push_w = move_toward(_push_w, 1.0 if pushing else 0.0, delta * 4.0)
+	_push_ph = fmod(_push_ph + delta * 1.2, 1.0) if _push_w > 0.0 else 0.0
+	_still = move_toward(_still, 1.0 if grounded and speed < 0.3 else 0.0, delta * (1.5 if speed < 0.3 else 4.0))
 
 
 func update_visual(alpha := 1.0) -> void:
@@ -1681,8 +1843,15 @@ func _pose() -> void:
 	var grip := smoothstep(0.0, 1.0, _grab_weight)
 	var tail := _pose_grab == "Tail" or _pose_grab == "Blunt"
 	var ext := smoothstep(0.0, 1.0, _extend) * _extend_amt * (1.0 - grip)
-	var c := lerpf(lerpf(crouch, -0.1, ext), 1.28, grip)
-	var tuck := tuck_s * (1.0 - air)
+	var push := smoothstep(0.0, 1.0, _push_w) * (1.0 - air)
+	var still := smoothstep(0.0, 1.0, _still) * (1.0 - air)
+	var it := _t + _idle_t
+	# Athletic stance when moving: ankles and knees flexed, deeper through
+	# each turn and rising between them. (crouch itself feeds the physics.)
+	var moving := (1.0 if grounded else 0.0) * (1.0 - still) * clampf(speed / 4.0, 0.0, 1.0)
+	var c := maxf(crouch, lerpf(crouch, 0.4 + 0.32 * absf(clampf(lean, -1.0, 1.0)), moving))
+	c = lerpf(lerpf(lerpf(c, 0.5, push), -0.1, ext), 1.28, grip)
+	var tuck := tuck_s * (1.0 - air) * (1.0 - push)
 	var stance := 0.12
 	var inside := clampf(lean, -1.0, 1.0) * 0.12
 	var lf := Vector3(stance, 0.0, -inside)
@@ -1728,8 +1897,27 @@ func _pose() -> void:
 	var ankle_r := ski_r.transform * Vector3(0, 0.2, -0.02)
 
 	var hip_h := lerpf(0.98, 0.60, minf(c, 1.0)) - maxf(c - 1.0, 0.0) * 0.4 - compression * 0.24
+	hip_h -= _susp * (1.0 - grip)
+	if _cheer_t >= 0.0 and _cheer_t < 2.3:
+		var bt := clampf(_cheer_t - 0.25, 0.0, 1.1)
+		hip_h += pow(absf(sin(bt * PI / 0.55)), 0.6) * 0.05 * (1.0 - smoothstep(1.7, 2.3, _cheer_t))
+	# Double pole: rise tall to reach, crunch down through the push.
+	var pk := 0.0
+	var crunch := 0.0
+	if push > 0.0:
+		var u := _push_ph
+		pk = smoothstep(0.0, 0.4, u) if u < 0.4 else 1.0 - smoothstep(0.4, 1.0, u)
+		crunch = smoothstep(0.0, 0.35, u) if u < 0.4 else 1.0 - smoothstep(0.4, 0.75, u)
+		hip_h += (0.05 * (1.0 - pk) - 0.04 * crunch) * push
 	var hip_back := lerpf(0.0, -0.17, minf(c, 1.0)) + butter * 0.12
-	var hip := Vector3(-sin(lean) * 0.52, hip_h - 0.23 * (1.0 - cos(lean)), hip_back)
+	var wob := 0.0
+	var wa := 0.0
+	if _sketch > 0.0 and _sketch_t < 0.9:
+		wa = _sketch * pow(1.0 - _sketch_t / 0.9, 2.0) * (1.0 - air)
+		wob = sin(_sketch_t * 11.0) * 0.22 * wa * _sketch_side
+	var hip := Vector3(-sin(lean + wob * 0.5) * 0.52, hip_h - 0.23 * (1.0 - cos(lean)), hip_back)
+	# Standing: a slow weight shift from foot to foot.
+	hip += Vector3(sin(it * 0.43) * 0.028, -absf(sin(it * 0.43)) * 0.01, 0.0) * still
 	# Front grabs fold over the skis. Tail grabs pull the feet up under the
 	# hips and twist the upper body round to reach back, staying upright.
 	var grab_hip := Vector3(0, 0.48, -0.17)
@@ -1742,7 +1930,7 @@ func _pose() -> void:
 		grab_hip = Vector3(0.22 * _pose_side, 0.42, -0.2)
 		grab_pitch = 0.9
 	hip = hip.lerp(grab_hip, grip)
-	var roll := lean * 0.48 * (1.0 - grip)
+	var roll := lean * 0.48 * (1.0 - grip) + wob
 	var side_v := Vector3(1, 0, 0).rotated(Vector3(0, 0, 1), roll)
 	# The pelvis turns halfway with the skis; knees track the feet.
 	var hip_side := Basis(Vector3.UP, _shift * 0.5) * side_v
@@ -1757,17 +1945,62 @@ func _pose() -> void:
 
 	var pitch := lerpf(0.32, 1.18, minf(c, 1.0)) + maxf(c - 1.0, 0.0) * 0.5 + butter * 0.25
 	pitch += _load * 0.22 * (1.0 - air)
+	pitch += 0.45 * crunch * push
 	pitch = lerpf(pitch, grab_pitch, grip)
 	var spine := Vector3(0, cos(pitch), sin(pitch)).rotated(Vector3(0, 0, 1), roll)
 	var chest := hip + spine * 0.50
 	var neck := (spine + Vector3(0, 0.9, 0.25)).normalized()
 	var head := chest + neck * 0.2
-	var sh_l := chest + side_v * 0.2 - spine * 0.05
-	var sh_r := chest - side_v * 0.2 - spine * 0.05
+	# Breathing lifts the chest and shoulders.
+	var breath := sin(it * 1.9) * (0.4 + 0.6 * still)
+	chest += Vector3(0.0, 0.006, 0.003) * breath
+	head += Vector3(0.0, 0.006, 0.003) * breath
+	var sh_l := chest + side_v * 0.2 - spine * 0.05 + Vector3(0.0, 0.004, 0.0) * breath
+	var sh_r := chest - side_v * 0.2 - spine * 0.05 + Vector3(0.0, 0.004, 0.0) * breath
 
-	var swing := sin((_t + _idle_t) * 3.2) * 0.04 * (1.0 - tuck) * (1.0 - air)
-	var hand_l := (hip + Vector3(0.31, 0.16, 0.40 + swing)).lerp(chest + Vector3(0.11, -0.16, 0.30), tuck)
-	var hand_r := (hip + Vector3(-0.31, 0.16, 0.40 - swing)).lerp(chest + Vector3(-0.11, -0.16, 0.30), tuck)
+	var hand_l := (hip + Vector3(0.3, 0.2, 0.46)).lerp(chest + Vector3(0.11, -0.16, 0.30), tuck)
+	var hand_r := (hip + Vector3(-0.3, 0.2, 0.46)).lerp(chest + Vector3(-0.11, -0.16, 0.30), tuck)
+	# Carving: the inside hand leads the turn, the outside hand stays low.
+	var lin := clampf(lean, -1.0, 1.0) * (1.0 - tuck) * (1.0 - air) * clampf(speed / 4.0, 0.0, 1.0)
+	hand_r += Vector3(0.0, 0.05, 0.12) * maxf(lin, 0.0) + Vector3(0.0, -0.05, -0.02) * maxf(-lin, 0.0)
+	hand_l += Vector3(0.0, 0.05, 0.12) * maxf(-lin, 0.0) + Vector3(0.0, -0.05, -0.02) * maxf(lin, 0.0)
+	# Standing: hands rest on the pole grips beside the boots.
+	if _cheer_t >= 0.0:
+		still *= smoothstep(1.7, 2.3, _cheer_t)
+	hand_l = hand_l.lerp(hip + Vector3(0.3, 0.2, 0.24), still)
+	hand_r = hand_r.lerp(hip + Vector3(-0.3, 0.2, 0.24), still)
+	# Pole plant: the planting hand flicks forward and down.
+	var plant_w := 0.0
+	if _plant_t < 1.0:
+		var p := _plant_t
+		plant_w = smoothstep(0.0, 0.3, p) * (1.0 - smoothstep(0.6, 1.0, p)) * (1.0 - air)
+		var reach := Vector3(_plant_side * 0.05, 0.03 - 0.08 * smoothstep(0.3, 0.5, p), 0.2) * plant_w
+		if _plant_side > 0.0:
+			hand_l += reach
+		else:
+			hand_r += reach
+	# Loading a pop: arms swing back as the legs sink, ready to drive up.
+	var load := pop_charge * (1.0 - air)
+	hand_l += Vector3(0.04, -0.08, -0.36) * load
+	hand_r += Vector3(-0.04, -0.08, -0.36) * load
+	# Butter: arms open wide to balance on the pressed tip or tail.
+	var bw := smoothstep(0.3, 0.8, absf(butter)) * (1.0 if grounded else 0.0)
+	if bw > 0.0:
+		var by := 0.36 + 0.08 * signf(butter)
+		hand_l = hand_l.lerp(hip + Vector3(0.58, by, 0.2), bw)
+		hand_r = hand_r.lerp(hip + Vector3(-0.58, by, 0.2), bw)
+	# Sketchy landing: arms windmill to catch the balance.
+	if wa > 0.0:
+		var th := _sketch_t * 15.0
+		hand_l += Vector3(0.1, sin(th), cos(th)) * 0.26 * wa
+		hand_r += Vector3(-0.1, sin(th + PI), cos(th + PI)) * 0.26 * wa
+	# Double pole: hands swing high in front, then drive down past the hips.
+	if push > 0.0:
+		var front := Vector3(0.26, 0.44, 0.44)
+		var back := Vector3(0.3, -0.04, -0.38)
+		var ph := front.lerp(back, pk)
+		hand_l = hand_l.lerp(hip + ph, push)
+		hand_r = hand_r.lerp(hip + Vector3(-ph.x, ph.y, ph.z), push)
 	if air > 0.0:
 		var spread := maxf(spot, 1.0 - clampf(tuck_s * 1.5, 0.0, 1.0))
 		# Open flight shape: hands forward at chest height, a little wide.
@@ -1838,6 +2071,20 @@ func _pose() -> void:
 			else:
 				hand_l = hand_l.lerp(target, grip)
 				hand_r = hand_r.lerp(sh_r + tb * Vector3(-0.4, 0.08, 0.2), grip)
+	# Follow-through: hands lag the body's jolts (the held ski keeps a grab hand).
+	var sway := _sway * (1.0 - 0.7 * grip) * (1.0 - 0.6 * still)
+	hand_l += Vector3(sway.x * 1.1, sway.y, sway.z)
+	hand_r += Vector3(sway.x * 0.9, sway.y * 1.1, sway.z * 0.9)
+	# Finish: poles thrust overhead, a couple of pumps, then relax.
+	var cheer := 0.0
+	if _cheer_t >= 0.0:
+		cheer = smoothstep(0.0, 0.25, _cheer_t) * (1.0 - smoothstep(1.7, 2.3, _cheer_t))
+		# Two sharp pumps, each a quick thrust up and a slower drop.
+		var pt := clampf(_cheer_t - 0.25, 0.0, 1.1)
+		var pump := pow(absf(sin(pt * PI / 0.55)), 0.6) * 0.2
+		# Stay inside arm's reach so the pump is not clamped flat.
+		hand_l = hand_l.lerp(sh_l + Vector3(0.14, 0.3 + pump, 0.12), cheer)
+		hand_r = hand_r.lerp(sh_r + Vector3(-0.14, 0.3 + pump, 0.12), cheer)
 	hand_l = sh_l + (hand_l - sh_l).limit_length(UPPER_ARM + FOREARM - 0.01)
 	hand_r = sh_r + (hand_r - sh_r).limit_length(UPPER_ARM + FOREARM - 0.01)
 	var elbow_l := _two_bone(sh_l, hand_l, UPPER_ARM, FOREARM, Vector3(0.7, -0.4, -0.6))
@@ -1845,8 +2092,14 @@ func _pose() -> void:
 
 	_seg(m.torso, hip + spine * 0.04, chest, side_v, Vector2(1.25, 0.85))
 	_seg(m.pelvis, hip_r + Vector3(0, 0.03, 0), hip_l + Vector3(0, 0.03, 0), Vector3.UP)
-	var hb := Basis(spine.normalized(), _head_yaw * (1.0 - grip))
-	_place_head(head, hb * (tb * Vector3(0, 0, 1)), hb * side_v)
+	# Look around while standing; otherwise the head yaw drivers apply.
+	var look := (0.45 * sin(it * 0.31) + 0.2 * sin(it * 0.83 + 1.3)) * still
+	var hb := Basis(spine.normalized(), _head_yaw * (1.0 - grip) + look)
+	var face := hb * (tb * Vector3(0, 0, 1))
+	# The eyes stay level: the neck undoes most of the torso's roll.
+	var head_side := Basis(face.normalized(), -roll * 0.75) * (hb * side_v)
+	head += _sway * 0.12
+	_place_head(head, face, head_side)
 	_seg(m.uarm_l, sh_l, elbow_l)
 	_seg(m.uarm_r, sh_r, elbow_r)
 	_seg(m.farm_l, elbow_l, hand_l)
@@ -1862,6 +2115,43 @@ func _pose() -> void:
 		pd_r = pd_r.lerp(Vector3(-0.28, -0.42, -0.86), 0.8 * air).normalized()
 	pd_l = tb * pd_l
 	pd_r = tb * pd_r
+	# Absorbing a landing, the poles sweep back clear of the knees.
+	if compression > 0.0:
+		var cw := smoothstep(0.0, 0.6, compression)
+		pd_l = pd_l.lerp(Vector3(0.18, -0.3, -0.94), cw).normalized()
+		pd_r = pd_r.lerp(Vector3(-0.18, -0.3, -0.94), cw).normalized()
+	# Standing: poles planted upright beside the skis.
+	if still > 0.0:
+		pd_l = pd_l.lerp((Vector3(0.38, 0.0, 0.34) - hand_l).normalized(), still).normalized()
+		pd_r = pd_r.lerp((Vector3(-0.38, 0.0, 0.34) - hand_r).normalized(), still).normalized()
+	# Double pole: tips planted by the boots through the push, then swung
+	# forward low for the next stroke.
+	if push > 0.0:
+		var u := _push_ph
+		var tip_z := 0.15 - 0.9 * smoothstep(0.0, 0.4, u)
+		var planted := 1.0 - smoothstep(0.4, 0.55, u)
+		var swing_l := Vector3(0.12, -0.55, -0.8).lerp(Vector3(0.08, -0.85, 0.5), smoothstep(0.55, 1.0, u)).normalized()
+		var dl := (Vector3(0.34, 0.0, tip_z) - hand_l).normalized().lerp(swing_l, 1.0 - planted).normalized()
+		var dr := (Vector3(-0.34, 0.0, tip_z) - hand_r).normalized().lerp(Vector3(-swing_l.x, swing_l.y, swing_l.z), 1.0 - planted).normalized()
+		pd_l = pd_l.lerp(dl, push).normalized()
+		pd_r = pd_r.lerp(dr, push).normalized()
+	# Pole plant: aim the tip at its spot in the snow, then let it trail.
+	if plant_w > 0.0:
+		var tip := Vector3(_plant_side * 0.48, 0.0, 1.2)
+		if _plant_fixed:
+			tip = (global_transform * pivot.transform).affine_inverse() * _plant_pt
+		var aim := smoothstep(0.05, 0.35, _plant_t) * (1.0 - smoothstep(0.55, 0.9, _plant_t))
+		if _plant_side > 0.0:
+			pd_l = pd_l.lerp((tip - hand_l).normalized(), aim).normalized()
+		else:
+			pd_r = pd_r.lerp((tip - hand_r).normalized(), aim).normalized()
+	if cheer > 0.0:
+		pd_l = pd_l.lerp(Vector3(0.45, 0.85, -0.25).normalized(), cheer).normalized()
+		pd_r = pd_r.lerp(Vector3(-0.45, 0.85, -0.25).normalized(), cheer).normalized()
+	# Loose poles swing with the hands' follow-through, tips furthest.
+	if sway.length() > 0.0001:
+		pd_l = (pd_l + sway * 1.4 * (1.0 - still)).normalized()
+		pd_r = (pd_r + sway * 1.4 * (1.0 - still)).normalized()
 	# Holding a grab, both poles stream back along the skis instead of hanging.
 	if grip > 0.0:
 		var back := (lower * Vector3(0, -0.25, -1)).normalized()

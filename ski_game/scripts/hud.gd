@@ -69,6 +69,119 @@ class InputPad extends Control:
 			draw_string(font, Vector2(0, size.y - 10), state_text, HORIZONTAL_ALIGNMENT_CENTER, size.x, 12, Color(1, 1, 1, 0.9))
 
 
+## Jump telemetry (F7): pop timing against the lip, wind-up, takeoff rates,
+## and how close the landing came to each crash limit.
+class TelemetryPanel extends Control:
+	const EARLY := -0.25
+	const LATE := 0.12
+	var font: Font
+	var jumps: Array[Dictionary] = []
+
+	func _text(x: float, y: float, t: String, col := Color(1, 1, 1, 0.9), size := 13) -> void:
+		draw_string(font, Vector2(x, y), t, HORIZONTAL_ALIGNMENT_LEFT, -1, size, col)
+
+	# A 0..max bar with optional markers (fractions of max).
+	func _bar(x: float, y: float, w: float, v: float, mx: float, col: Color, marks: Array = []) -> void:
+		draw_rect(Rect2(x, y, w, 8), Color(1, 1, 1, 0.14))
+		draw_rect(Rect2(x, y, w * clampf(v / mx, 0.0, 1.0), 8), col)
+		for m in marks:
+			draw_rect(Rect2(x + w * float(m), y - 2, 2, 12), Color(1, 1, 1, 0.75))
+
+	func _result_color(r: String) -> Color:
+		match r:
+			"clean": return Color(0.45, 1.0, 0.55)
+			"sketchy": return Color(1.0, 0.82, 0.3)
+			"rail": return Color(0.5, 0.8, 1.0)
+		return Color(1.0, 0.45, 0.4)
+
+	func _draw() -> void:
+		draw_rect(Rect2(Vector2.ZERO, size), Color(0.02, 0.05, 0.1, 0.6))
+		if font == null:
+			return
+		var lx := 12.0
+		var bx := 78.0
+		var bw := size.x - bx - 70.0
+		var vx := size.x - 62.0
+		_text(lx, 20, "JUMP TELEMETRY   F7", Color(1, 1, 1, 0.6), 12)
+		if jumps.is_empty():
+			_text(lx, 46, "no jumps yet")
+			return
+		var j: Dictionary = jumps[jumps.size() - 1]
+		var y := 44.0
+		var res := String(j.result)
+		_text(lx, y, "%s   %d km/h   %.0f°" % [String(j.source).to_upper(), int(float(j.speed) * 3.6), float(j.angle)])
+		_text(size.x - 86, y, res.to_upper(), _result_color(res), 14)
+		# Pop timing: the lip is the white line; early is left, late is right.
+		y += 26
+		_text(lx, y + 9, "POP")
+		draw_rect(Rect2(bx, y, bw, 10), Color(1, 1, 1, 0.14))
+		var lip_x := bx + bw * (-EARLY / (LATE - EARLY))
+		draw_rect(Rect2(lip_x - 1, y - 4, 2, 18), Color(1, 1, 1, 0.85))
+		_text(bx, y + 26, "early", Color(1, 1, 1, 0.4), 10)
+		_text(bx + bw - 22, y + 26, "late", Color(1, 1, 1, 0.4), 10)
+		var t := float(j.timing)
+		if float(j.pop) < 0.0:
+			_text(vx, y + 9, "none", Color(1, 1, 1, 0.55), 11)
+		elif is_nan(t):
+			_text(vx, y + 9, "flat", Color(1, 1, 1, 0.55), 11)
+		else:
+			var tx := bx + bw * clampf((t - EARLY) / (LATE - EARLY), 0.0, 1.0)
+			draw_circle(Vector2(tx, y + 5), 6, Color(1.0, 0.85, 0.3))
+			_text(vx, y + 9, "%+.0f ms" % (t * 1000.0), Color(1.0, 0.85, 0.3), 11)
+		y += 38
+		_text(lx, y + 9, "CHARGE")
+		_bar(bx, y, bw, maxf(float(j.pop), 0.0), 1.0, Color(1.0, 0.6, 0.3))
+		_text(vx, y + 9, "%.0f%%" % (maxf(float(j.pop), 0.0) * 100.0), Color(1, 1, 1, 0.7), 11)
+		y += 20
+		_text(lx, y + 9, "WIND")
+		_bar(bx, y, bw, absf(float(j.wind)), 1.0, Color(0.4, 0.8, 1.0))
+		draw_rect(Rect2(bx + bw * clampf(float(j.wind_peak), 0.0, 1.0) - 1, y - 2, 2, 12), Color(1, 1, 1, 0.75))
+		_text(vx, y + 9, "%.0f%%" % (absf(float(j.wind)) * 100.0), Color(1, 1, 1, 0.7), 11)
+		y += 30
+		_text(lx, y, "takeoff spin %+.0f°/s   flip %+.0f°/s" % [float(j.spin_rate), float(j.flip_rate)], Color(1, 1, 1, 0.85), 12)
+		y += 18
+		_text(lx, y, "air %.2f s   rotation %+.0f°   flips %+.2f" % [float(j.air), float(j.spin), float(j.flip)], Color(1, 1, 1, 0.85), 12)
+		if j.has("tilt"):
+			# Landing margins: the tick marks where a landing turns sketchy.
+			for row in [["TILT", float(j.tilt), float(j.tol_tilt), "%.0f/%.0f°"], ["YAW", float(j.yaw_err), float(j.tol_yaw), "%.0f/%.0f°"],
+					["IMPACT", float(j.impact), 15.0, "%.1f/%.0f"]]:
+				y += 20
+				_text(lx, y + 9, row[0])
+				var frac: float = row[1] / row[2]
+				var col := Color(0.45, 1.0, 0.55) if frac < 0.55 else (Color(1.0, 0.82, 0.3) if frac <= 1.0 else Color(1.0, 0.45, 0.4))
+				_bar(bx, y, bw, row[1], row[2], col, [0.55] if row[0] != "IMPACT" else [])
+				_text(vx, y + 9, row[3] % [row[1], row[2]], Color(1, 1, 1, 0.7), 11)
+		if j.has("reason") and res == "crash":
+			y += 22
+			_text(lx, y + 8, String(j.reason).left(54), Color(1.0, 0.55, 0.5), 11)
+		# History, oldest first.
+		y += 30
+		_text(lx, y, "RECENT", Color(1, 1, 1, 0.55), 11)
+		var first := maxi(jumps.size() - 6, 0)
+		for i in range(first, jumps.size()):
+			y += 17
+			var h: Dictionary = jumps[i]
+			var ht := float(h.timing)
+			var tim := ("%+.0f ms" % (ht * 1000.0)) if not is_nan(ht) else ("no pop" if float(h.pop) < 0.0 else "flat")
+			_text(lx, y, tim, Color(1, 1, 1, 0.8), 12)
+			_text(lx + 72, y, "%+.0f°" % float(h.spin), Color(1, 1, 1, 0.8), 12)
+			_text(lx + 132, y, "%.2f s" % float(h.air), Color(1, 1, 1, 0.8), 12)
+			_text(size.x - 86, y, String(h.result), _result_color(String(h.result)), 12)
+
+	func _fit() -> void:
+		var h := 64.0
+		if not jumps.is_empty():
+			var j: Dictionary = jumps[jumps.size() - 1]
+			h = 44.0 + 26.0 + 38.0 + 20.0 + 30.0 + 18.0
+			if j.has("tilt"):
+				h += 60.0
+			if j.has("reason") and String(j.result) == "crash":
+				h += 22.0
+			h += 30.0 + 17.0 * mini(jumps.size(), 6) + 14.0
+		custom_minimum_size.y = h
+		offset_bottom = offset_top + h
+
+
 var font_black: SystemFont
 var font_bold: SystemFont
 var font_reg: SystemFont
@@ -108,6 +221,7 @@ var finish_box: PanelContainer
 var finish_vbox: VBoxContainer
 var pause_box: Control
 var pad: InputPad
+var telemetry: TelemetryPanel
 var _t := 0.0
 var _flash := 0.0
 var _park := false
@@ -234,6 +348,18 @@ func _ready() -> void:
 	pad.offset_bottom = -28
 	pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(pad)
+
+	telemetry = TelemetryPanel.new()
+	telemetry.font = font_bold
+	telemetry.anchor_left = 1.0
+	telemetry.anchor_right = 1.0
+	telemetry.offset_left = -420
+	telemetry.offset_right = -30
+	telemetry.offset_top = 64
+	telemetry.offset_bottom = 128
+	telemetry.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	telemetry.visible = false
+	add_child(telemetry)
 
 	_build_title()
 	_build_finish()
@@ -521,6 +647,18 @@ func update_overlay(s: Skier) -> void:
 		st = ("SWITCH" if s.riding_switch else "REGULAR") + ("   BUTTER" if absf(s.butter) > 0.5 else "")
 	pad.state_text = st
 	pad.queue_redraw()
+
+
+func toggle_telemetry() -> void:
+	telemetry.visible = not telemetry.visible
+	telemetry._fit()
+	telemetry.queue_redraw()
+
+
+func set_jumps(jumps: Array[Dictionary]) -> void:
+	telemetry.jumps = jumps
+	telemetry._fit()
+	telemetry.queue_redraw()
 
 
 func toggle_overlay() -> void:

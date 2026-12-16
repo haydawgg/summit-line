@@ -14,6 +14,7 @@ A physics-driven alpine ski game made in **Godot 4.8**: a giant-slalom race and 
 - **Giant slalom.** 36 gates, 4 jumps, gate penalties and trick time bonuses.
 - **Ragdoll crashes.** A mass-weighted position-based ragdoll with joint limits, snow friction, poles hanging from their straps, and skis that release on big crashes.
 - **Visuals.** Warped-ridge mountains with layered rock, snow held in gullies and on ledges, and drifting cloud shadows; a groomed piste with corduroy and sparkle; about 22k snow-laden conifers with four detail levels; diamond dust in the air; a cloud sky, ski tracks, snow spray, blue aerial haze and a split-tone grade. Terrain and forest use distance-based detail levels, and F3 switches graphics presets.
+- **Replays and jump telemetry.** Runs are recorded deterministically (inputs and events) and replay exactly; F5 saves a copy, F6 watches it back. F7 shows a jump's pop timing against the lip, takeoff rates and how close the landing came to each crash limit.
 - **Synthesized audio.** Wind, ski-on-snow, impacts and UI sounds.
 
 ## Running it
@@ -45,6 +46,7 @@ A gamepad is recommended.
 | | F1 | Input overlay |
 | | F2 | Toggle speed blur |
 | | F3 | Graphics quality (high / medium / low, saved) |
+| | F5 / F6 / F7 | Save replay / watch replay / jump telemetry |
 | | F11 | Fullscreen |
 
 ## Project layout
@@ -68,7 +70,7 @@ After importing the project in Godot 4.8, run the headless checks from the repos
 engine/Godot_v4.8-stable_win64_console.exe --headless --path ski_game --script res://tests/regression.gd
 ```
 
-The checks replay the first park jump at 60, 75 and 144 Hz against the same 240 Hz simulation. They also cover pop charging, grab contact, kink rails, box and rail impacts, ragdoll ground contact along limbs, skis and poles, graphics presets, and that exactly one terrain detail level is drawn per tile with full detail under the skier.
+The checks replay the first park jump at 60, 75 and 144 Hz against the same 240 Hz simulation, and verify that a recorded run (including a mid-run respawn event) saved to disk and played back matches the original state exactly. They also cover pop charging, grab contact, kink rails, box and rail impacts, ragdoll ground contact along limbs, skis and poles, graphics presets, animation drivers, and that exactly one terrain detail level is drawn per tile with full detail under the skier.
 
 ## Credits
 

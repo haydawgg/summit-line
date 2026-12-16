@@ -27,6 +27,7 @@ func _run() -> void:
 	var baseline := _jump(60)
 	for hz in [75, 144]:
 		_check(_jump(hz) == baseline, "Jump changed at %d Hz" % hz)
+	_test_replay()
 	game.autopilot = false
 	_test_quality()
 	_test_terrain_lod()
@@ -55,6 +56,50 @@ func _jump(hz: int) -> Array:
 	_check(game.skier.grounded and game.best_trick == "Tip", "First kicker grab failed")
 	_check(is_equal_approx(game.race_time, 12.0), "Race clock drift")
 	return snapshots
+
+
+func _snapshot() -> Array:
+	var s := game.skier
+	return [s.state, s.pos, s.vel, s.ang_mom, s.body_basis, game.race_time, game.combo_pts, game.score,
+		game.jump_log.size()]
+
+
+## A recorded run, saved and loaded back, replays to the identical state,
+## including an event (a respawn) issued mid-run.
+func _test_replay() -> void:
+	game.autopilot = true
+	game.auto_trick = {"spin": "1", "spinto": "360"}
+	game._reset_run()
+	game.jump_log.clear()
+	game._start_countdown()
+	game.count_t = 0.0
+	game.count_n = 0
+	for i in 900:
+		if i == 90:
+			game._run_event("respawn")
+		game._process(1.0 / 60.0)
+	var live := _snapshot()
+	var jumps := game.jump_log.size()
+	_check(jumps > 0, "No jump was reported")
+	game._reset_run()
+	var r := Replay.load_file(Game.LAST_REPLAY)
+	_check(r != null and r.length == 900 * 4, "Replay was not saved")
+	if r == null:
+		return
+	_check(r.events.size() == 1, "Replay lost the respawn event")
+	game.autopilot = false
+	game.jump_log.clear()
+	game.start_replay(r)
+	for i in 900:
+		game._process(1.0 / 60.0)
+	var again := _snapshot()
+	_check(again == live, "Replay diverged from the run")
+	if again != live:
+		print("live   ", live)
+		print("replay ", again)
+	game._process(1.0 / 60.0)
+	_check(game.state == game.State.TITLE, "Replay did not end")
+	game.auto_trick = {"grab": "rtip"}
 
 
 func _test_quality() -> void:
@@ -102,6 +147,7 @@ func _test_terrain_lod() -> void:
 
 
 func _test_pop(s: Skier) -> void:
+	s.controls = true
 	s.in_pop = 0.0
 	s.respawn(s.terrain.course_point(20.0), 0.0, 8.0)
 	s.in_pop = 1.0
@@ -172,9 +218,45 @@ func _test_animation(s: Skier) -> void:
 	s.update_visual()
 	var ski_dir := s.ski_l.transform.basis.z
 	_check(absf(atan2(ski_dir.x, ski_dir.z)) > 0.8, "Shifty did not swing the skis")
+	# Linked turns plant the pole on the new inside, and the hands lag.
+	for input in ["in_lx", "in_ly", "in_rx", "in_ry", "in_pop", "in_tuck", "in_brake"]:
+		s.set(input, 0.0)
 	s.respawn(s.terrain.course_point(30.0), 0.0, 10.0)
-	_check(s._shift == 0.0 and s._extend == 0.0 and s._tweak == 0.0 and s._lead == 0.0,
+	s.controls = true
+	var planted := false
+	var swayed := false
+	for i in 720:
+		s.in_lx = 0.85 if (i / 180) % 2 == 0 else -0.85
+		s.step(DT)
+		planted = planted or s._plant_t < 1.0
+		swayed = swayed or s._sway.length() > 0.004
+	s.in_lx = 0.0
+	_check(planted, "Linked turns never planted a pole")
+	_check(swayed, "Turn changes did not move the arms")
+	# A hockey stop turns the upper body to face the slide.
+	s.respawn(s.terrain.course_point(30.0), 0.0, 12.0)
+	s.in_brake = 1.0
+	for i in 120:
+		s.step(DT)
+	s.in_brake = 0.0
+	_check(absf(s._counter) > 0.25, "Hockey stop did not counter-rotate")
+	s.respawn(s.terrain.course_point(30.0), 0.0, 10.0)
+	_check(s._shift == 0.0 and s._extend == 0.0 and s._tweak == 0.0 and s._lead == 0.0
+			and s._sway == Vector3.ZERO and s._plant_t == 1.0 and s._counter == 0.0,
 			"Respawn kept animation state")
+	s.respawn(s.terrain.course_point(30.0), 0.0, 0.0)
+	_check(s._still == 1.0, "Standing start is not idle")
+	# Stopping at the finish raises the poles, then relaxes.
+	s.auto_brake = true
+	for i in 120:
+		s.step(DT)
+	s.update_visual()
+	_check(s.joints.hand_l.y > s.joints.head.y and s.joints.hand_r.y > s.joints.head.y, "No finish celebration")
+	for i in 720:
+		s.step(DT)
+	s.update_visual()
+	_check(s.joints.hand_l.y < s.joints.chest.y, "Finish celebration never relaxed")
+	s.auto_brake = false
 
 
 func _test_rails(s: Skier) -> void:
