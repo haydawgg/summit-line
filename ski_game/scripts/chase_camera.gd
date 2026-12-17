@@ -21,6 +21,13 @@ var _prev_vel := Vector3.ZERO
 var _prev_boom := Vector3.ZERO
 var _rail_close := 0.0
 var _pitch := 0.0
+# Landing dip: the lens rides a damped spring that a touchdown knocks
+# downward, so the impact reads as weight rather than only as shake.
+var _dip := 0.0
+var _dip_v := 0.0
+const DIP_STIFF := 160.0
+const DIP_DAMP := 17.0
+const DIP_MAX := 0.2
 var _noise := FastNoiseLite.new()
 var _t := 0.0
 
@@ -34,6 +41,8 @@ func _ready() -> void:
 
 func snap() -> void:
 	trauma = 0.0
+	_dip = 0.0
+	_dip_v = 0.0
 	h_offset = frame_offset
 	v_offset = 0.0
 	if mode == Mode.ORBIT:
@@ -169,6 +178,7 @@ func update_cam(delta: float) -> void:
 	look_at(_look, Vector3.UP)
 
 	trauma = move_toward(trauma, 0.0, delta * 1.4)
+	_advance_dip(delta)
 	if mode == Mode.FIXED:
 		fov = 64.0
 		h_offset = 0.0
@@ -176,7 +186,7 @@ func update_cam(delta: float) -> void:
 		return
 	var shake := trauma * trauma * 0.3 + clampf((spd - 22.0) / 25.0, 0.0, 1.0) * 0.012
 	h_offset = _noise.get_noise_2d(_t * 22.0, 0.0) * shake + frame_offset
-	v_offset = _noise.get_noise_2d(0.0, _t * 22.0) * shake
+	v_offset = _noise.get_noise_2d(0.0, _t * 22.0) * shake + (_dip if mode == Mode.CHASE else 0.0)
 	var target_fov := 55.0 if mode == Mode.ORBIT else _chase_fov(spd)
 	var zoom := 1.0 if mode == Mode.CHASE and target.is_crashed else 3.0
 	fov = lerpf(fov, target_fov, 1.0 - exp(-zoom * delta))
@@ -184,3 +194,20 @@ func update_cam(delta: float) -> void:
 
 func add_trauma(a: float) -> void:
 	trauma = clampf(trauma + a, 0.0, 1.0)
+
+
+## Knock the lens down on a touchdown. impact is the landing speed into the
+## snow (m/s); soft landings barely move it, hard ones sink it about 0.12 m.
+func land_dip(impact: float) -> void:
+	var k := clampf((impact - 1.5) / 10.0, 0.0, 1.0)
+	_dip_v = minf(_dip_v, -3.6 * k)
+
+
+func _advance_dip(delta: float) -> void:
+	# Substep so the spring settles the same at 30 Hz as at 144 Hz.
+	var left := delta
+	while left > 0.0:
+		var h := minf(left, 1.0 / 240.0)
+		_dip_v += (-_dip * DIP_STIFF - _dip_v * DIP_DAMP) * h
+		_dip = clampf(_dip + _dip_v * h, -DIP_MAX, DIP_MAX)
+		left -= h

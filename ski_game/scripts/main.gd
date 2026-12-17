@@ -1174,6 +1174,7 @@ func _on_trick(info: Dictionary) -> void:
 		var contact := "clean_land" if mode == Mode.PARK and res.clean else "land"
 		sfx.play(contact, linear_to_db(clampf(impact / 8.0, 0.15, 1.0)), randf_range(0.9, 1.1))
 		cam.add_trauma(clampf(impact / 14.0, 0.0, 0.6))
+		cam.land_dip(impact)
 	if autopilot:
 		print("TRICK '%s' %d pts air=%.2f spin=%.0f flip=%.2f tilt=%.0f impact=%.1f clean=%s" % [res.name, res.points,
 			float(info.get("air", 0.0)), float(info.get("spin", 0.0)), float(info.get("flip", 0.0)),

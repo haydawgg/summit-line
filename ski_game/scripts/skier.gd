@@ -273,6 +273,8 @@ var _tweak := 0.0        # how far a held grab has been pulled into its tweak
 # absorption, and rail-mount jolt into balance so phase hand-offs never pop.
 var _coil_w := 0.0
 var _land_w := 0.0
+var _land_peak := 0.0   # compression at the last impact, shapes the recovery
+var _land_last := 0.0
 var _rail_absorb := 0.0
 var _ext_pose := 0.0
 var _cheer_pose_t := -1.0
@@ -1430,6 +1432,8 @@ func respawn(p: Vector3, new_yaw: float, spd: float, switch := false) -> void:
 	_pose_grab = ""
 	_coil_w = 0.0
 	_land_w = 0.0
+	_land_peak = 0.0
+	_land_last = 0.0
 	_rail_absorb = 0.0
 	_ext_pose = 0.0
 	_cheer_pose_t = -1.0
@@ -2142,7 +2146,19 @@ func _advance_pose(delta: float) -> void:
 	# Phase blend filters (pose only): the body cross-fades between stacked
 	# phases instead of inheriting one-frame jumps from gameplay drivers.
 	_coil_w = lerpf(_coil_w, pop_charge, 1.0 - exp(-20.0 * delta))
-	_land_w = lerpf(_land_w, clampf(compression, 0.0, 1.0), 1.0 - exp(-24.0 * delta))
+	# Rise out of a landing at the impact's pace, then ease into the stance
+	# instead of stopping dead when the linear compression timer runs out.
+	# The timer only ever decays, so any rise is a fresh impact.
+	if compression > _land_last + 0.0001:
+		_land_peak = compression
+	_land_last = compression
+	var land_target := 0.0
+	if compression > 0.0 and _land_peak > 0.0:
+		var r := clampf(compression / _land_peak, 0.0, 1.0)
+		land_target = clampf(_land_peak, 0.0, 1.0) * r * r * (2.0 - r)
+	else:
+		_land_peak = 0.0
+	_land_w = lerpf(_land_w, land_target, 1.0 - exp(-24.0 * delta))
 	var rail_target := clampf(_rail_entry, 0.0, 1.0) if on_rail else 0.0
 	_rail_absorb = lerpf(_rail_absorb, rail_target, 1.0 - exp(-(14.0 if on_rail else 8.0) * delta))
 
@@ -2177,7 +2193,11 @@ func _advance_pose(delta: float) -> void:
 		lead = 0.35
 	_lead = lerpf(_lead, lead, 1.0 - exp(-8.0 * delta))
 	_wrap = lerpf(_wrap, wrap, 1.0 - exp(-8.0 * delta))
-	_head_yaw = lerpf(_head_yaw, head, 1.0 - exp(-9.0 * delta))
+	# Carving on the snow, _advance_secondary aims the head into the turn.
+	# Filtering it toward zero here as well pulled against that every tick
+	# and left the eyes at about a third of their lead into each turn.
+	if not (grounded and not riding_switch):
+		_head_yaw = lerpf(_head_yaw, head, 1.0 - exp(-9.0 * delta))
 	# Loading a flip on the approach: torso pitches, arms swing.
 	_load = lerpf(_load, _ry if grounded else 0.0, 1.0 - exp(-6.0 * delta))
 	_rail_w = move_toward(_rail_w, 1.0 if on_rail else 0.0, delta * 5.0)
@@ -2283,12 +2303,14 @@ func _advance_secondary(delta: float) -> void:
 		if fall.length() > 0.02:
 			counter = clampf(fwd.signed_angle_to(fall, Vector3.UP) * 0.25, -0.3, 0.3)
 		var travel := Vector3(vel.x, 0.0, vel.z)
+		var slip := clampf(skid * 1.4 + brake_s, 0.0, 1.0)
 		if travel.length() > 1.0:
-			var slip := clampf(skid * 1.4 + brake_s, 0.0, 1.0)
 			counter += clampf(fwd.signed_angle_to(travel, Vector3.UP), -1.4, 1.4) * 0.6 * slip
 		counter = clampf(counter, -0.95, 0.95)
-		# The eyes lead the turn.
-		head = clampf(_ground_yaw_rate * 0.2, -0.4, 0.4)
+		# The eyes lead a carved turn. In a skid or hockey stop the skis swing
+		# round under a body that keeps facing the travel, so the head stays
+		# with the chest instead of following the skis.
+		head = clampf(_ground_yaw_rate * 0.2, -0.4, 0.4) * (1.0 - slip)
 	_counter = lerpf(_counter, counter, 1.0 - exp(-5.0 * delta))
 	if grounded and not riding_switch:
 		_head_yaw = lerpf(_head_yaw, head, 1.0 - exp(-4.0 * delta))

@@ -262,6 +262,12 @@ var assist_label: Label
 var trick_label: Label
 var trick_pts: Label
 var trick_t := 0.0
+const TRICK_DUR := 2.2
+const POP_IN := 0.3
+const POP_BACK := 1.7  # back-ease overshoot: ~5% past full size before settling
+const COMBO_BUMP := 0.28
+var _combo_t := COMBO_BUMP
+var _combo_n := 0
 var msg_label: Label
 var msg_t := 0.0
 var _msg_dur := 1.0
@@ -1008,16 +1014,17 @@ func update_race(t: float, penalty: float, bonus: float, kmh: float, progress: f
 
 	if msg_t > 0.0:
 		msg_t -= delta
-		msg_label.pivot_offset = msg_label.size * 0.5
-		msg_label.scale = Vector2.ONE * (1.0 + 0.1 * smoothstep(_msg_dur - 0.18, _msg_dur, msg_t))
-		msg_label.modulate = Color(1, 1, 1, clampf(msg_t / 0.4, 0.0, 1.0))
+		_animate_popup(msg_label, _msg_dur - msg_t, msg_t, 0.4)
 	if trick_t > 0.0:
 		trick_t -= delta
-		trick_label.pivot_offset = trick_label.size * 0.5
-		trick_label.scale = Vector2.ONE * (1.0 + 0.14 * smoothstep(2.0, 2.2, trick_t))
-		var a := clampf(trick_t / 0.5, 0.0, 1.0)
-		trick_label.modulate = Color(1, 1, 1, a)
-		trick_pts.modulate = Color(1, 1, 1, a)
+		# The name lands first and the points follow a beat behind it.
+		_animate_popup(trick_label, TRICK_DUR - trick_t, trick_t, 0.5)
+		_animate_popup(trick_pts, TRICK_DUR - trick_t - 0.07, trick_t, 0.5)
+	if _combo_t < COMBO_BUMP:
+		_combo_t += delta
+		combo_label.pivot_offset = combo_label.size * 0.5
+		var u := clampf(_combo_t / COMBO_BUMP, 0.0, 1.0)
+		combo_label.scale = Vector2.ONE * (1.0 + 0.18 * sin(u * PI) * (1.0 - u))
 	if count_t > 0.0:
 		count_t -= delta
 		count_label.pivot_offset = count_label.size * 0.5
@@ -1044,15 +1051,37 @@ func update_park(score: int, combo_frac: float, spawn_kmh: float, marker: bool, 
 
 
 func combo(pts: int, n: int) -> void:
+	# Bump the counter when the chain grows; a reset just clears it.
+	if n > _combo_n:
+		_combo_t = 0.0
+	elif n == 0:
+		_combo_t = COMBO_BUMP
+		combo_label.scale = Vector2.ONE
+	_combo_n = n
 	combo_label.text = ("×%d   %s" % [n, fmt_int(pts)]) if n > 0 else ""
+
+
+## Popup motion shared by the trick, points and message labels: a quick
+## fade with a back-eased scale-in that overshoots slightly and settles, then
+## an eased fade that shrinks a touch on the way out. `age` counts up from
+## the popup's start, `left` counts down to its end.
+func _animate_popup(label: Control, age: float, left: float, fade_out: float) -> void:
+	label.pivot_offset = label.size * 0.5
+	var u := clampf(age / POP_IN, 0.0, 1.0)
+	var back := 1.0 + (POP_BACK + 1.0) * pow(u - 1.0, 3.0) + POP_BACK * pow(u - 1.0, 2.0)
+	var grow := lerpf(0.55, 1.0, back) if age > 0.0 else 0.55
+	var out := 1.0 - clampf(left / fade_out, 0.0, 1.0)
+	var fade_in := smoothstep(0.0, 0.09, age)
+	label.scale = Vector2.ONE * grow * (1.0 - 0.06 * out * out)
+	label.modulate = Color(1, 1, 1, fade_in * (1.0 - out * out))
 
 
 func trick_popup(name: String, pts: int, clean: bool) -> void:
 	trick_label.text = name
 	trick_pts.text = ("+%s" % fmt_int(pts) if pts > 0 else "") + ("" if clean else "   sketchy")
-	trick_t = 2.2
-	trick_label.modulate = Color.WHITE
-	trick_pts.modulate = Color.WHITE
+	trick_t = TRICK_DUR
+	_animate_popup(trick_label, 0.0, trick_t, 0.5)
+	_animate_popup(trick_pts, -0.07, trick_t, 0.5)
 
 
 func update_overlay(s: Skier) -> void:
@@ -1103,7 +1132,7 @@ func message(text: String, col := Color.WHITE, dur := 1.6) -> void:
 	msg_label.label_settings.font_color = col
 	msg_t = dur
 	_msg_dur = dur
-	msg_label.modulate = Color(1, 1, 1, 1)
+	_animate_popup(msg_label, 0.0, msg_t, 0.4)
 
 
 ## Confirm the copied run above result and pause panels, not underneath.
