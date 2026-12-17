@@ -96,7 +96,25 @@ func _rail_contact() -> void:
 	s.free()
 
 
+func _clean_contact() -> void:
+	var fx := Sfx.new()
+	var clip := fx._clean_landing()
+	fx.free()
+	var pcm := clip.data
+	var samples := PackedVector2Array()
+	var peak := 0.0
+	for i in int(pcm.size() / 2):
+		var v := float(pcm.decode_s16(i * 2)) / 32768.0
+		samples.append(Vector2(v, v))
+		peak = maxf(peak, absf(v))
+	var attack := _power(samples, 1, int(0.08 * Sfx.RATE))
+	var tail := _power(samples, int(0.12 * Sfx.RATE), samples.size())
+	_check(peak > 0.25 and peak < 0.6 and attack.y > 0.05 * attack.x, "Missing or overloaded ski brush")
+	_check(clip.get_length() < 0.25 and tail.x < 0.01 * attack.x, "Clean landing masked the runout")
+
+
 func _initialize() -> void:
+	_clean_contact()
 	_rail_contact()
 	var straight := _render(0.0, 0.0)
 	var left := _render(24.0, 0.0)

@@ -6,6 +6,7 @@ extends Node3D
 const GATE_HALF := 3.2
 # Dye lines paint the snow (render layer 1) only, never the rider passing over.
 const SNOW_LAYERS := 1
+const FIRST_LINE_TEAL := Color("007a77")
 const RED := Color(0.88, 0.08, 0.06)
 const BLUE := Color(0.05, 0.22, 0.88)
 
@@ -15,6 +16,8 @@ var _flag_shader: Shader
 var _pole_red: StandardMaterial3D
 var _pole_blue: StandardMaterial3D
 var _sign_font: SystemFont
+var _first_line: Node3D
+var _first_line_boards: Array[Transform3D] = []
 var _models := preload("res://scripts/course_models.gd").new()
 
 
@@ -332,7 +335,8 @@ func _edge_mask(pairs: int, stroke: int) -> ImageTexture:
 	return ImageTexture.create_from_image(image)
 
 
-func _paint(mask: Texture2D, color: Color, frame: Transform3D, width: float, length: float) -> void:
+func _paint(mask: Texture2D, color: Color, frame: Transform3D, width: float, length: float,
+		parent: Node = self) -> void:
 	var dye := Decal.new()
 	dye.cull_mask = SNOW_LAYERS
 	dye.size = Vector3(width, 3.0, length)
@@ -342,15 +346,16 @@ func _paint(mask: Texture2D, color: Color, frame: Transform3D, width: float, len
 	dye.distance_fade_enabled = true
 	dye.distance_fade_begin = 95.0
 	dye.distance_fade_length = 25.0
-	add_child(dye)
+	parent.add_child(dye)
 
 
 # Tilt the projector down the pitch, including steep landing faces.
-func _corridor(mask: Texture2D, color: Color, a: Vector3, b: Vector3, width: float) -> void:
+func _corridor(mask: Texture2D, color: Color, a: Vector3, b: Vector3, width: float,
+		parent: Node = self) -> void:
 	var along := a.direction_to(b)
 	var across := Vector3.UP.cross(along).normalized()
 	var slope := Basis(across, along.cross(across), along)
-	_paint(mask, color, Transform3D(slope, (a + b) * 0.5), width, a.distance_to(b))
+	_paint(mask, color, Transform3D(slope, (a + b) * 0.5), width, a.distance_to(b), parent)
 
 
 # Face uphill and keep the boards outside a fork so the gap between lines
@@ -422,6 +427,9 @@ func _build_park() -> void:
 				Color(0.02, 0.55, 0.48) if box else Color(0.96, 0.32, 0.05),
 				terrain.point(start.x, start.z), terrain.point(end.x, end.z), 2.2)
 
+	# Retain the exact board frames, not a second copy of their placement math.
+	if boards[jump].size() >= 2 and not boards[ride_on].is_empty():
+		_first_line_boards.assign([boards[jump][0], boards[ride_on][0], boards[jump][1]])
 	for accent: Color in boards:
 		_batch(_models.board(accent), null, boards[accent])
 	_build_rails()
@@ -436,3 +444,79 @@ func _build_rails() -> void:
 		feature.mesh = _models.feature(r, terrain)
 		feature.transform = Transform3D(Basis(Vector3.UP.cross(axis), Vector3.UP, axis), a)
 		add_child(feature)
+
+
+# ----------------------------------------------------- first line practice --
+
+# Build only on the first attempt. Retries reuse one visibility group; regular
+# Park, Race and the underlying height field / rail contacts never change.
+func set_first_line_visible(active: bool) -> void:
+	if _first_line_boards.is_empty():
+		return
+	if _first_line == null:
+		if not active:
+			return
+		_first_line = Node3D.new()
+		_first_line.name = "FirstLine"
+		add_child(_first_line)
+		_mark_first_line()
+	_first_line.visible = active
+
+
+# In decal space, increasing texture Y points down the run (+local Z).
+# Leave a channel between the wings for ski tracks, even at the apex.
+func _chevron_mask() -> ImageTexture:
+	var image := Image.create(128, 96, false, Image.FORMAT_RGBA8)
+	image.fill(Color(1, 1, 1, 0))
+	for x in range(19, 61):
+		var y := 70 - roundi((x - 19) * 1.6)
+		for side: int in [63 - x, 64 + x]:
+			image.fill_rect(Rect2i(side, y, 1, 22), Color.WHITE)
+	image.generate_mipmaps()
+	return ImageTexture.create_from_image(image)
+
+
+# Work in world XZ: the neutral drop-in is straight, not a carve following
+# the meandering centreline. Exclude the endpoint, so a turn ends at the
+# next straight or entry dye, never an angled arrow through the mount.
+func _guide(mask: Texture2D, start: Vector2, end: Vector2, count: int) -> void:
+	var half := start.direction_to(end) * 2.4
+	for i in count:
+		var at := start.lerp(end, float(i) / count)
+		_corridor(mask, FIRST_LINE_TEAL, terrain.point(at.x - half.x, at.y - half.y),
+				terrain.point(at.x + half.x, at.y + half.y), 3.8, _first_line)
+
+
+func _mark_first_line() -> void:
+	# Match the tested drop-in: S → skier's right to the flat box → back to M.
+	# Wait for the S touchdown; hand off to the existing straight entry dye
+	# before the mount. Let the rider settle after the box before turning back.
+	var mask := _chevron_mask()
+	var x := terrain.center_x(-12.0)  # Park drop-in (Game.START_Z)
+	var box := terrain.rails[0]
+	var a: Vector3 = box.a
+	var b: Vector3 = box.b
+	var mid := terrain.features[3]
+	var m := terrain.course_point(mid.lip, mid.d)
+	var run_in := Vector2(m.x, m.z - 13.0)
+	_guide(mask, Vector2(x, 13.0), Vector2(x, terrain.features[0].lip), 4)
+	_guide(mask, Vector2(x, 120.0), Vector2(a.x, a.z - 10.0), 4)
+	_guide(mask, Vector2(b.x, b.z + 13.0), run_in, 4)
+	_guide(mask, run_in, Vector2(m.x, m.z), 1)
+
+	# Number the actual targets, not the other rail at the fork. The same
+	# teal and sequence tie the route together without a screen overlay.
+	var tab := BoxMesh.new()
+	tab.size = Vector3(1.32, 0.84, 0.1)
+	tab.material = _mat(FIRST_LINE_TEAL, 0.65)
+	for i in _first_line_boards.size():
+		var badge := MeshInstance3D.new()
+		badge.mesh = tab
+		badge.transform = _first_line_boards[i].translated_local(Vector3.UP * 1.2)
+		badge.visibility_range_end = 95.0
+		badge.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_first_line.add_child(badge)
+		var number := _label("%02d" % (i + 1), 74, Color.WHITE)
+		number.position.z = 0.06
+		number.visibility_range_end = 95.0
+		badge.add_child(number)

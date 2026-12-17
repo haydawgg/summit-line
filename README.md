@@ -61,6 +61,12 @@ Start with A or Start on any connected controller. If the active controller disc
 
 Pop from a rail to hop or wind up a switch-up. Qualifying grabs into, over and out of the slide count as one line when you land; a straight hop no longer earns a switch-up. Rails ring and boxes thrum, and the scrape roughens toward the leaning side as you lose balance.
 
+## First Line practice
+
+On the Park title screen, press **R** on keyboard or **Y** on gamepad for a short practice run. Follow the teal arrows: **small jump → ride-on box on skier’s right → medium jump**. You can miss a feature and keep going; the results show which ones you landed. H / R3 toggles technique hints without adding steering or balance assist.
+
+Press **R / Y** to retry, **F6 / L3** on the results to watch the attempt, or **F5** to save a separate practice replay. **Backspace / Back** returns to the menu. Practice keeps your regular Park setup, best score, and last full-run replay separate.
+
 ## Project layout
 
 ```
