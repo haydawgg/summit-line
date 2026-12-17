@@ -14,7 +14,11 @@ var frame_offset := 0.0
 var fixed_from := Vector3.ZERO
 var fixed_to := Vector3.ZERO
 var _look := Vector3.ZERO
-var _dir := Vector3(0, 0, 1)
+var _dir := Vector3.BACK
+var _travel_dir := Vector3.BACK
+var _prev_vel := Vector3.ZERO
+var _prev_boom := Vector3.ZERO
+var _rail_close := 0.0
 var _pitch := 0.0
 var _noise := FastNoiseLite.new()
 var _t := 0.0
@@ -40,10 +44,13 @@ func snap() -> void:
 	_dir = Vector3(sin(target.yaw), 0, cos(target.yaw))
 	if target.riding_switch:
 		_dir = -_dir
-	var spd := Vector2(target.vel.x, target.vel.z).length()
+	_travel_dir = _dir
+	_prev_vel = Vector3(target.vel.x, 0.0, target.vel.z)
+	_rail_close = 0.0
+	var spd := _prev_vel.length()
 	fov = _chase_fov(spd)
 	global_position = _desired_chase(spd)
-	_look = target.render_focus + _dir * 3.0
+	_prev_boom = global_position
 	_frame_chase(0.0, spd, true)
 	look_at(_look, Vector3.UP)
 
@@ -55,6 +62,8 @@ func _chase_fov(spd: float) -> float:
 func _desired_chase(spd: float) -> Vector3:
 	var k := clampf(spd / 35.0, 0.0, 1.0)
 	var dist := lerpf(6.2, 7.2, k) if park else lerpf(5.3, 6.3, k)
+	# Bring the balance and switch-up poses closer without punching the lens.
+	dist -= _rail_close * 0.9
 	var d := target.render_focus - _dir * dist
 	# Ride above the uphill snow even on a steep pitch; on takeoff let
 	# the boom leave the ground with the rider instead of diving behind.
@@ -81,8 +90,28 @@ func _frame_chase(delta: float, spd: float, reset := false) -> void:
 	else:
 		var eased := lerpf(_pitch, wanted, 1.0 - exp(-5.0 * delta))
 		_pitch = move_toward(_pitch, eased, deg_to_rad(23.0) * delta)
-	var offset := _look - global_position
-	_look.y = global_position.y + Vector2(offset.x, offset.z).length() * tan(_pitch)
+	# Keep the aim a few metres beyond the rider for cuts to crash/orbit.
+	_look = global_position + (_dir + Vector3.UP * tan(_pitch)) * 10.0
+
+
+func _follow_travel(velocity: Vector3, delta: float) -> void:
+	# Measure travel over the frame, not ski yaw. At a hockey stop or
+	# during a slow butter the feet can rotate under a stationary rider.
+	var travel := _prev_vel.lerp(velocity, 0.5)
+	_prev_vel = velocity
+	var press := absf(target.butter) if target.grounded else 0.0
+	var weight := smoothstep(0.5, 4.0, travel.length() - 3.5 * press)
+	var ease := 1.0 - exp(-10.0 * delta)
+	var before := _travel_dir
+	if weight > 0.0:
+		var turn := _travel_dir.signed_angle_to(travel.normalized(), Vector3.UP)
+		var limit := deg_to_rad(72.0) * delta
+		turn = clampf(turn * ease, -limit, limit) * weight
+		_travel_dir = _travel_dir.rotated(Vector3.UP, turn).normalized()
+	# Ease into sudden changes (fence ricochets, rail locks). The aim
+	# turns a beat before the boom, leaving room to see into a carve.
+	var mid := (before + _travel_dir).normalized()
+	_dir = _dir.lerp(mid, ease).normalized()
 
 
 func update_cam(delta: float) -> void:
@@ -93,32 +122,22 @@ func update_cam(delta: float) -> void:
 	var spd := vflat.length()
 	match mode:
 		Mode.CHASE:
-			var hdir := Vector3(sin(target.yaw), 0, cos(target.yaw))
-			if target.riding_switch:
-				hdir = -hdir
-			var want := _dir
-			if spd > 1.0:
-				want = vflat.normalized()
-				if target.grounded:
-					var steer := 0.2 * (1.0 - maxf(absf(target.butter), target.brake_s))
-					want = want.lerp(hdir, steer).normalized()
-			elif target.grounded and absf(target.butter) < 0.3:
-				want = hdir
-			# Stay level and follow travel, not a slow spin, switch or rail pose.
-			var turn := _dir.signed_angle_to(want, Vector3.UP) * (1.0 - exp(-4.0 * delta))
-			_dir = _dir.rotated(Vector3.UP, clampf(turn, -2.0 * delta, 2.0 * delta)).normalized()
-			var desired := _desired_chase(spd)
-			var follow := 11.0
-			var lt := target.render_focus + _dir * 3.0
+			_follow_travel(vflat, delta)
 			if target.is_crashed:
-				# pull back and up, trail the tumbling body smoothly
+				# Pull back and up, trail the tumbling body smoothly.
 				var body := target.render_focus
-				desired = body - _dir * 4.8 + Vector3.UP * 2.0
+				var desired := body - _dir * 4.8 + Vector3.UP * 2.0
 				desired.y = maxf(desired.y, terrain.height(desired.x, desired.z) + 1.5)
-				follow = 6.0
-				lt = body
-			global_position = global_position.lerp(desired, 1.0 - exp(-follow * delta))
-			_look = _look.lerp(lt, 1.0 - exp(-(6.0 if target.is_crashed else 16.0) * delta))
+				global_position = global_position.lerp(desired, 1.0 - exp(-6.0 * delta))
+				_look = _look.lerp(body, 1.0 - exp(-6.0 * delta))
+			else:
+				_rail_close = lerpf(_rail_close, 1.0 if target.on_rail else 0.0, 1.0 - exp(-5.0 * delta))
+				var desired := _desired_chase(spd)
+				# Follow the midpoint rather than the end of each frame. Otherwise
+				# a 30 Hz view sits noticeably closer to a moving rider than 144 Hz.
+				var mid := _prev_boom.lerp(desired, 0.5)
+				_prev_boom = desired
+				global_position = global_position.lerp(mid, 1.0 - exp(-11.0 * delta))
 		Mode.ORBIT:
 			orbit_angle += delta * 0.22
 			var off := Vector3(sin(orbit_angle), 0, cos(orbit_angle)) * orbit_dist + Vector3.UP * 1.8

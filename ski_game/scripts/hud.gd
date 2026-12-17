@@ -69,6 +69,22 @@ class InputPad extends Control:
 			draw_string(font, Vector2(0, size.y - 10), state_text, HORIZONTAL_ALIGNMENT_CENTER, size.x, 12, Color(1, 1, 1, 0.9))
 
 
+## Signed lean, not a progress bar: the cursor follows the skier’s actual balance.
+class RailBalance extends Control:
+	var lean := 0.0
+
+	func _draw() -> void:
+		var edge := Color(1.0, 0.45, 0.4)
+		var w := size.x
+		draw_rect(Rect2(0, 6, w, 5), Color(1, 1, 1, 0.32))
+		for x in [0.0, w * 0.875]:
+			draw_rect(Rect2(x, 6, w * 0.125, 5), edge)
+		draw_rect(Rect2(w * 0.5 - 1, 1, 2, 15), Color.WHITE)
+		var cursor := w * (lean + 1.0) * 0.5
+		draw_rect(Rect2(cursor - 6, 0, 12, 17), Color(0.02, 0.05, 0.1))
+		draw_rect(Rect2(cursor - 4, 2, 8, 13), edge if absf(lean) >= 0.75 else Hud.ACCENT)
+
+
 ## Jump telemetry (F7): pop and spin-release timing against the lip, coil,
 ## takeoff rates, and how close the landing came to each crash limit.
 class TelemetryPanel extends Control:
@@ -260,6 +276,8 @@ var hint_title: Label
 var hint_detail: Label
 var hint_track: ColorRect
 var hint_fill: ColorRect
+var rail_meter: RailBalance
+var _feedback_result := ""
 var _feedback := ""
 var _feedback_left := 0.0
 var _skid_time := 0.0
@@ -596,6 +614,11 @@ func _build_hints() -> void:
 	hint_fill.color = ACCENT
 	hint_fill.anchor_bottom = 1.0
 	hint_track.add_child(hint_fill)
+	rail_meter = RailBalance.new()
+	_place(rail_meter, Control.PRESET_BOTTOM_WIDE, 18, -21, -18, -4)
+	rail_meter.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hint_panel.add_child(rail_meter)
+	rail_meter.visible = false
 	hint_panel.visible = false
 
 
@@ -609,17 +632,22 @@ func set_hints(on: bool) -> void:
 
 func clear_hints() -> void:
 	hint_panel.visible = false
+	_feedback_result = ""
 	_feedback_left = 0.0
 	_skid_time = 0.0
 	_skid_shown = false
 
 
-func _hint(heading: String, detail: String, progress := -1.0) -> void:
+func _hint(heading: String, detail: String, progress := -1.0, lean := INF) -> void:
 	hint_panel.visible = true
 	hint_title.text = heading
 	hint_detail.text = detail
 	hint_track.visible = progress >= 0.0
 	hint_fill.anchor_right = clampf(progress, 0.0, 1.0)
+	rail_meter.visible = is_finite(lean)
+	if rail_meter.visible:
+		rail_meter.lean = clampf(lean, -1.0, 1.0)
+		rail_meter.queue_redraw()
 
 
 # Estimate only for a ramp on the skier's current line, not the nearest feature
@@ -646,10 +674,31 @@ static func _project_lip(s: Skier, z: float, d: float, half_width: float) -> flo
 	return eta if absf(s.pos.x + s.vel.x * eta - target) <= half_width else INF
 
 
+# Use the actual grade and tolerances for this attempt, not a second simulation.
+static func _landing_tip(j: Dictionary) -> String:
+	var tilt := float(j.tilt) / float(j.tol_tilt)
+	var yaw := float(j.yaw_err) / float(j.tol_yaw)
+	if j.result == "crash" and maxf(tilt, yaw) <= 1.0:
+		return "Hard impact. Aim for the downslope, not the flat."
+	if j.result == "sketchy" and maxf(tilt, yaw) < Skier.CLEAN_MAX:
+		return "Skewed entry. Approach straight along the rail or box."
+	if j.get("held_grab", false):
+		return "Grab held on landing. Let go earlier for a wider margin."
+	if yaw >= tilt:
+		return "Skis %.0f° off line. Land straight or switch." % float(j.yaw_err)
+	return "Body tilted %.0f°. Match your skis to the slope." % float(j.tilt)
+
+
 func jump_hint(j: Dictionary) -> void:
-	if not hints_enabled or is_nan(float(j.lip_dist)) or j.result == "crash":
+	_feedback_left = 0.0
+	if not hints_enabled:
 		return
-	if float(j.pop) < 0.0:
+	_feedback_result = j.result
+	if j.result in ["sketchy", "crash"] and j.has("tilt"):
+		_feedback = _landing_tip(j)
+	elif j.result != "clean" or is_nan(float(j.lip_dist)):
+		return
+	elif float(j.pop) < 0.0:
 		_feedback = "For more air, hold Space / LT and release at the lip."
 	elif float(j.timing) < -RELEASE_LEAD:
 		_feedback = "Early pop. Hold a little longer on the next ramp."
@@ -662,13 +711,51 @@ func jump_hint(j: Dictionary) -> void:
 	_feedback_left = 2.4
 
 
+func _rail_hint(s: Skier) -> void:
+	var lean := s.rail_bal / Skier.RAIL_BALANCE_LIMIT
+	# Don't cue a second correction if the rider is already coming back.
+	var projected := (s.rail_bal + 0.15 * s.rail_bal_v) / Skier.RAIL_BALANCE_LIMIT
+	if lean > 0.35 and projected > 0.2:
+		_hint("LEAN LEFT   ·   A / LEFT STICK ←", "Ease off as the marker reaches the middle.", -1.0, lean)
+	elif lean < -0.35 and projected < -0.2:
+		_hint("LEAN RIGHT   ·   D / LEFT STICK →", "Ease off as the marker reaches the middle.", -1.0, lean)
+	else:
+		_hint("BALANCE   ·   A / D OR LEFT STICK", "Center the marker. Tap X / B to switch up.", -1.0, lean)
+
+
+func _air_hint(s: Skier) -> void:
+	# A charged pop can still fire just after leaving the lip. Keep that
+	# release cue ahead of any grab the player is already holding.
+	if s.pop_charge > 0.0 and hint_panel.visible and hint_track.visible:
+		return
+	if s.grab_name != "":
+		var held := s.grab_t >= Tricks.GRAB_MIN_HOLD
+		_hint(s.grab_name.to_upper() + ("   ·   HELD" if held else "   ·   HOLD"),
+				"Release before landing for a wider margin." if held else "Hold the same grab until the bar fills.",
+				s.grab_t / Tricks.GRAB_MIN_HOLD)
+	else:
+		hint_panel.visible = false
+
+
 func update_hints(s: Skier, elapsed: float, live: bool, delta: float) -> void:
 	_feedback_left = maxf(_feedback_left - delta, 0.0)
-	if not hints_enabled or not live or not s.grounded:
-		# An already charged pop can still fire just after leaving the lip.
-		if not (live and s.airborne and s.pop_charge > 0.0 and hint_track.visible):
-			hint_panel.visible = false
+	if not hints_enabled or not live:
+		hint_panel.visible = false
+		return
+	if not s.grounded:
 		_skid_time = 0.0
+		if s.on_rail:
+			_rail_hint(s)
+		elif s.airborne:
+			_air_hint(s)
+		elif _feedback_result == "crash" and _feedback_left > 0.0:
+			_hint("NEXT TRY", _feedback)
+		elif s.crash_reason.begins_with("rail entry angle"):
+			_hint("SIDEWAYS ENTRY", "Point your skis along the rail or box as you approach.")
+		elif s.crash_reason == "head hit snow":
+			_hint("HEAD HIT SNOW", "Try a smaller rotation or a bigger jump.")
+		else:
+			hint_panel.visible = false
 		return
 	var eta := _lip_eta(s)
 	if is_finite(eta):
@@ -684,7 +771,8 @@ func update_hints(s: Skier, elapsed: float, live: bool, delta: float) -> void:
 			_hint("HOLD   SPACE / LT" if s.pop_charge == 0.0 else "POP   ·   KEEP HOLDING",
 					"Release at the lip as the bar fills.", progress)
 	elif _feedback_left > 0.0:
-		_hint("TECHNIQUE", _feedback)
+		var title := "TECHNIQUE" if _feedback_result == "" else _feedback_result.to_upper() + " LANDING"
+		_hint(title, _feedback)
 	elif elapsed < 3.5:
 		_hint("CARVE   ·   A / D   or   LEFT STICK", "Ease into turns to keep your speed." if _park
 				else "Start turning early. Aim between the poles.")
@@ -694,6 +782,7 @@ func update_hints(s: Skier, elapsed: float, live: bool, delta: float) -> void:
 			_skid_time = _skid_time + delta if s.skid > 0.5 and s.brake_s < 0.1 and absf(s.butter) < 0.2 else 0.0
 			if _skid_time > 0.35:
 				_skid_shown = true
+				_feedback_result = ""
 				_feedback = "Skidding costs speed. Ease off the turn to regain grip."
 				_feedback_left = 2.0
 

@@ -53,6 +53,10 @@ A gamepad is recommended. The sticks are radially dead-zoned, softened near the 
 | L3 | C | During replay, switch between chase and a close side view to check grabs, rotation and landing angle |
 | | F11 | Fullscreen |
 
+For a spin, wind up with the right stick or Left/Right, then center it as you release Pop. Wind-up still builds gradually; your release no longer waits for the smoothing to catch up. A grab needs a quarter-second hold to count. Switching to another grab earns a distinct trick; regrabbing the same one adds held time, not another base award.
+
+With live hints enabled (H / R3), the panel shows rail balance, grab timing, and what went wrong on a rough landing. Runs recorded with older physics still play back with their original handling and scoring.
+
 ## Project layout
 
 ```

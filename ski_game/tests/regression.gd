@@ -115,11 +115,12 @@ func _test_replay() -> void:
 	if r == null:
 		return
 	_check(r.events.size() == 1, "Replay lost the respawn event")
-	_check(int(r.header.get("physics", 1)) == 2, "New replay did not record the braking revision")
+	_check(int(r.header.get("physics", 1)) == Skier.PHYSICS_REVISION, "New replay omitted the physics revision")
 	game.autopilot = false
 	game.jump_log.clear()
 	game.start_replay(r)
-	_check(not game.skier.legacy_brake, "New replay used legacy braking")
+	_check(game.skier.physics_revision == Skier.PHYSICS_REVISION and not game.skier.legacy_brake,
+			"New replay used legacy physics")
 	for i in 900:
 		if i == 30 or i == 600:
 			game._unhandled_input(key)
@@ -142,14 +143,21 @@ func _test_replay() -> void:
 	game._process(1.0 / 60.0)
 	_check(game.cam.current, "Side view leaked onto the title")
 	_check(game.state == game.State.TITLE, "Replay did not end")
+	# Revision 2 has speed checks but still uses the original edge changes.
+	r.header["physics"] = 2
+	game.start_replay(r)
+	game._respawn()
+	_check(game.skier.physics_revision == 2 and not game.skier.legacy_brake,
+			"Speed-check replay lost its physics revision")
 	# A stored replay from before the braking revision has no physics field.
 	r.header.erase("physics")
 	game.start_replay(r)
 	_check(game.skier.legacy_brake, "Old replay did not select legacy braking")
 	game._respawn()
-	_check(game.skier.legacy_brake, "Respawn changed the braking model of an old replay")
+	_check(game.skier.physics_revision == 1 and game.skier.legacy_brake, "Respawn changed legacy physics")
 	game._reset_run()
-	_check(not game.skier.legacy_brake, "Legacy braking leaked out of replay")
+	_check(game.skier.physics_revision == Skier.PHYSICS_REVISION and not game.skier.legacy_brake,
+			"Legacy physics leaked out of replay")
 	game.auto_trick = {"grab": "rtip"}
 
 
