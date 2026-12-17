@@ -76,7 +76,7 @@ var marker_yaw := 0.0
 var line_practice: bool:
 	get: return _line_end_z > 0.0
 var jumps := JumpSession.new()
-var jump_card := JumpCard.new()
+var jump_card: JumpCard
 var _practice: bool:
 	get: return line_practice or jumps.active
 var _line_end_z := 0.0
@@ -228,6 +228,7 @@ func _ready() -> void:
 	add_child(_side_cam)
 	hud = Hud.new()
 	add_child(hud)
+	jump_card = JumpCard.new()
 	jump_card.setup(hud, jumps)
 	hud.set_assist(ASSIST_NAMES[assist])
 	sfx = Sfx.new()
@@ -683,12 +684,14 @@ func _preview_jump(index: int) -> void:
 		return
 	jumps.picking = true
 	hud.title_box.hide()
-	jump_card.refresh(hud.hints_enabled)
 	var lip := terrain.course_point(jumps.ramp.lip)
 	var deck: float = jumps.ramp.t
+	var end := terrain.course_point(jumps.ramp.lip + deck)
 	cam.mode = ChaseCam.Mode.FIXED
-	cam.fixed_from = lip + Vector3(15.0 + deck, 6.0 + deck * 0.4, -8.0)
-	cam.fixed_to = lip + Vector3(0, -1.0, deck * 0.5 + 5.0)
+	cam.fixed_from = lip + Vector3(-8.0 - deck, 4.0 + deck * 0.25, -7.0)
+	cam.fixed_to = lip + Vector3(0, -0.5, -2.5)
+	cam.update_cam(0.0)
+	jump_card.preview(cam, lip, end)
 
 
 func _jump_menu(event: InputEvent) -> void:
@@ -926,6 +929,7 @@ func start_replay(r: Replay) -> void:
 	if jumps.active:
 		jumps.playback = true
 		_show_jump()
+		return
 	hud.message("REPLAY   ·   C / L3  CHANGE VIEW", Color(0.6, 0.85, 1.0), 2.5)
 
 
@@ -981,9 +985,8 @@ func _finish() -> void:
 			skier.assist = assist
 			hud.set_assist(ASSIST_NAMES[assist])
 			if jumps.active:
-				hud._clear_popups()
-				hud.clear_hints()
-				jump_card.refresh(hud.hints_enabled)
+				hud.show_jump_result()
+				jump_card.reveal(hud.hints_enabled)
 			else:
 				hud.show_park_finish(score, 0, false, best_trick, best_trick_pts, skier.is_crashed)
 			if not skier.is_crashed and (not jumps.active or jumps.outcome == "CLEAN"):
@@ -1168,6 +1171,7 @@ func _on_jump_report(info: Dictionary) -> void:
 	info["timing"] = timing
 	if jumps.active and state == State.RACE:
 		jumps.touchdown(info, skier, _run_tick, race_time)
+		jump_card.queue_redraw()
 	# Spin release timing against the lip, in seconds: negative is early.
 	var spin_t := NAN
 	if not is_nan(lip) and info.has("spin_fire_z") and not is_nan(float(info.spin_fire_z)):
@@ -1178,7 +1182,7 @@ func _on_jump_report(info: Dictionary) -> void:
 	if jump_log.size() > 32:
 		jump_log.pop_front()
 	hud.set_jumps(jump_log)
-	if _play == null and not autopilot:
+	if _play == null and not autopilot and not jumps.active:
 		hud.jump_hint(info)
 	if _telemetry_print or autopilot:
 		print(format_jump(info))
@@ -1322,6 +1326,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event.is_action_pressed("overlay"):
 		hud.toggle_overlay()
+		if jumps.picking or (jumps.active and state == State.FINISHED):
+			hud.pad.hide()
 		return
 	if event.is_action_pressed("speed_blur"):
 		hud.blur_enabled = not hud.blur_enabled
@@ -1514,7 +1520,7 @@ func _process(delta: float) -> void:
 	hud.update_park(score, combo_t / COMBO_WINDOW, float(SPAWN_SPEEDS[spawn_i]) * 3.6, has_marker, spawn_switch)
 	hud.update_overlay(skier)
 	var live := (state == State.COUNTDOWN or state == State.RACE) and not autopilot and _play == null
-	hud.update_hints(skier, race_time, live, delta)
+	hud.update_hints(skier, race_time, live, delta, jumps.active)
 	sfx.update(skier)
 	_update_rumble(delta)
 	_automation()

@@ -826,7 +826,7 @@ func _line_hint(s: Skier) -> bool:
 	return false
 
 
-func update_hints(s: Skier, elapsed: float, live: bool, delta: float) -> void:
+func update_hints(s: Skier, elapsed: float, live: bool, delta: float, jump_practice := false) -> void:
 	_feedback_left = maxf(_feedback_left - delta, 0.0)
 	if not hints_enabled or not live:
 		hint_panel.visible = false
@@ -864,6 +864,11 @@ func update_hints(s: Skier, elapsed: float, live: bool, delta: float) -> void:
 	elif _feedback_left > 0.0:
 		var title := "TECHNIQUE" if _feedback_result == "" else _feedback_result.to_upper() + " LANDING"
 		_hint(title, _feedback)
+	elif jump_practice:
+		if elapsed < 1.5:
+			_hint("HOLD YOUR LINE", "Stay straight. Hold Space / LT to charge your pop.")
+		else:
+			hint_panel.visible = false
 	elif elapsed < 3.5:
 		_hint("CARVE   ·   A / D   or   LEFT STICK", "Ease into turns to keep your speed." if _park
 				else "Start turning early. Aim between the poles.")
@@ -910,6 +915,15 @@ func _clear_popups() -> void:
 	for label in [msg_label, trick_label, trick_pts, count_label]:
 		label.text = ""
 	_flash = 0.0
+
+
+func show_jump_result() -> void:
+	_clear_popups()
+	clear_hints()
+	pad.hide()
+	speed_label.hide()
+	unit_label.hide()
+	assist_label.hide()
 
 
 func show_title(on: bool, park: bool) -> void:

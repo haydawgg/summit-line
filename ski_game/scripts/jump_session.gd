@@ -28,6 +28,7 @@ var playback := false
 var _tick := -1
 var _earned := 0
 var _landed_at := 0.0
+var _short := false
 
 
 func select(terrain: Terrain, index: int) -> bool:
@@ -50,6 +51,7 @@ func reset(terrain: Terrain, index: int) -> void:
 	points = 0
 	gained = 0
 	playback = false
+	_short = false
 	_earned = 0
 	_tick = -1
 
@@ -75,15 +77,14 @@ func touchdown(j: Dictionary, s: Skier, tick: int, elapsed: float) -> void:
 	report = j
 	_tick = tick
 	_landed_at = elapsed
-	if s.pos.z < ramp.lip + ramp.t:
-		outcome = "SHORT"
-	elif j.result == "clean":
+	_short = s.pos.z < ramp.lip + ramp.t
+	if not _short and j.result == "clean":
 		_earned = LAND
 
 
 func credit(info: Dictionary, result: Dictionary, tick: int) -> bool:
 	# trick_done follows the corresponding jump_report on the same substep.
-	if tick != _tick or info.kind != "air" or outcome == "SHORT":
+	if tick != _tick or info.kind != "air" or _short:
 		return false
 	trick = result.name
 	points = int(result.points) if trick != "" else 0
@@ -104,8 +105,9 @@ func complete(s: Skier, elapsed: float, replay: bool) -> bool:
 	elif not report.is_empty():
 		if elapsed - _landed_at < 0.65:
 			return false
-		if outcome == "":
-			outcome = "CLEAN" if report.result == "clean" else "SKETCHY"
+		outcome = "CLEAN" if report.result == "clean" else "SKETCHY"
+		if _short:
+			outcome = "SHORT"
 	elif s.grounded and s.pos.z > ramp.lip + ramp.t:
 		outcome = "MISSED"
 	elif elapsed >= 14.0:
@@ -120,6 +122,17 @@ func complete(s: Skier, elapsed: float, replay: bool) -> bool:
 			stamps[selected] |= _earned
 			best[selected] = maxi(best[selected], points)
 	return true
+
+
+func pop_label() -> String:
+	if report.pop < 0.0:
+		return "No pop"
+	var t := float(report.timing)
+	if not is_finite(t):
+		return "Off lip"
+	if t < -Hud.RELEASE_LEAD or t > 0.06:
+		return "%.0f ms %s" % [absf(t) * 1000.0, "early" if t < 0.0 else "late"]
+	return "On time (%+.0f ms)" % (t * 1000.0)
 
 
 func tip() -> String:
