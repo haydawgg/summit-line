@@ -185,6 +185,7 @@ var _rig_ready := false
 var _rig_skeleton: Skeleton3D
 var _rig_meshes: Array[MeshInstance3D] = []
 var _rig_rest := {}
+const BIB_OFFSET := 0.146
 var bib_anchor: Node3D
 const _RIG_HIDE := ["torso", "pelvis", "shin_l", "shin_r", "thigh_l", "thigh_r"]
 const RIG_BONES := [
@@ -2709,7 +2710,6 @@ func _pose(delta := 1.0 / 60.0) -> void:
 	var torso_basis := _bone_y_basis(hip + spine * 0.04, chest, side_v)
 	var torso_frame := Transform3D(torso_basis, (hip + spine * 0.04 + chest) * 0.5)
 	m.torso.transform = torso_frame
-	bib_anchor.transform = torso_frame
 	_seg(m.pelvis, hip_r + Vector3(0, 0.03, 0), hip_l + Vector3(0, 0.03, 0), Vector3.UP)
 	# Look around while standing; otherwise the head yaw drivers apply.
 	var look := (0.45 * sin(it * 0.31) + 0.2 * sin(it * 0.83 + 1.3)) * still
@@ -2816,6 +2816,14 @@ func _pose(delta := 1.0 / 60.0) -> void:
 	var flex := clampf((pitch - 0.35) / 0.90, 0.0, 1.0)
 	var bow := -0.032 * flex * (1.0 - 0.25 * grip) - 0.006 * grip + 0.012 * ext \
 		+ 0.008 * cheer + 0.006 * air * (1.0 - grip)
+	# Only the skinned jacket bows out behind the straight torso frame.
+	# Follow that curve with the rear bib while keeping the front one fixed.
+	var bib_frame := torso_frame
+	if rig_mode == "skeletal" and bow < 0.0:
+		var half_lift := -bow * 0.5
+		bib_frame.origin -= torso_basis.z * half_lift
+		bib_frame.basis.z *= 1.0 + half_lift / BIB_OFFSET
+	bib_anchor.transform = bib_frame
 	var sp_ctrl := (hip + chest) * 0.5 + torso_basis.z * (bow * 2.0)
 	var sp1_pos := hip.lerp(sp_ctrl, 1.0 / 3.0).lerp(sp_ctrl.lerp(chest, 1.0 / 3.0), 1.0 / 3.0)
 	var sp2_pos := hip.lerp(sp_ctrl, 2.0 / 3.0).lerp(sp_ctrl.lerp(chest, 2.0 / 3.0), 2.0 / 3.0)
@@ -2856,8 +2864,6 @@ func _place_head(head: Vector3, facing: Vector3, side_v: Vector3) -> void:
 	var basis := Basis(side_v.normalized(), up, f).orthonormalized()
 	m.head.transform = Transform3D(basis, head)
 	m.helmet.transform = Transform3D(basis, head + basis * Vector3(0, 0.025, -0.01))
-	m.goggles.transform = Transform3D(basis * Basis(Vector3(0, 0, 1), PI * 0.5) * Basis.from_scale(Vector3(1, 1, 0.7)), head + basis * Vector3(0, 0.025, 0.088))
-	m.strap.transform = Transform3D(basis, head + basis * Vector3(0, 0.025, -0.005))
 
 
 func _visual_ragdoll(alpha: float) -> void:
@@ -3435,6 +3441,9 @@ func _apply_rig_pose() -> void:
 		_rig_skeleton.set_bone_pose(i, local)
 
 
+const RiderGear = preload("res://scripts/rider_gear.gd")
+
+
 func _build_model() -> void:
 	pivot = Node3D.new()
 	add_child(pivot)
@@ -3447,44 +3456,30 @@ func _build_model() -> void:
 	var jacket_dark := _mat(Color(0.12, 0.13, 0.17), 0.6)
 	var pants := _mat(Color(0.05, 0.06, 0.09), 0.7)
 	var helmet := _mat(Color(0.93, 0.94, 0.96), 0.25, 0.0, 0.8)
-	var goggle := _mat(Color(1.0, 0.55, 0.12), 0.06, 1.0)
+	var goggle := _mat(Color.WHITE, 0.14, 0.2, 0.95)
+	goggle.vertex_color_use_as_albedo = true
 	var glove := _mat(Color(0.04, 0.04, 0.05), 0.8)
-	var boot := _mat(Color(0.16, 0.17, 0.2), 0.3, 0.0, 0.7)
-	var buckle := _mat(Color(0.8, 0.82, 0.85), 0.2, 1.0)
+	var hard_shell := _mat(Color.WHITE, 0.34, 0.0, 0.45)
+	hard_shell.vertex_color_use_as_albedo = true
+	var fabric := _mat(Color.WHITE, 0.65)
+	fabric.vertex_color_use_as_albedo = true
 	var bib_m := _mat(Color(0.97, 0.97, 0.97), 0.7)
 	var skin := _mat(Color(0.85, 0.62, 0.5), 0.6)
-	var ski_top := _mat(Color(0.98, 0.78, 0.06), 0.35, 0.0, 0.6)
 	var ski_black := _mat(Color(0.05, 0.05, 0.06), 0.4)
 	var pole_m := _mat(Color(0.75, 0.77, 0.8), 0.25, 1.0)
 
+	# Build each mesh once. The boot must still be able to leave the ski.
+	var gear := RiderGear.new()
+	var ski_mesh := gear.ski()
+	var boot_mesh := gear.boot()
+	var band := gear.armband()
 	for side in ["l", "r"]:
 		var ski := Node3D.new()
 		body.add_child(ski)
-		var sb := BoxMesh.new()
-		sb.size = Vector3(0.075, 0.018, 1.45)
-		_part("ski_body_" + side, sb, ski_top, ski).position = Vector3(0, 0.012, 0.0)
-		# twin tips: freestyle skis turn up at both ends
-		var tip := BoxMesh.new()
-		tip.size = Vector3(0.078, 0.016, 0.24)
-		_part("ski_tip_" + side, tip, ski_top, ski).transform = Transform3D(Basis(Vector3.RIGHT, -0.42), Vector3(0, 0.055, 0.82))
-		var tail := BoxMesh.new()
-		tail.size = Vector3(0.078, 0.016, 0.22)
-		_part("ski_tail_" + side, tail, ski_top, ski).transform = Transform3D(Basis(Vector3.RIGHT, 0.38), Vector3(0, 0.045, -0.81))
-		var bind := BoxMesh.new()
-		bind.size = Vector3(0.085, 0.035, 0.42)
-		_part("bind_" + side, bind, ski_black, ski).position = Vector3(0, 0.035, -0.02)
+		_part("ski_body_" + side, ski_mesh, hard_shell, ski)
 		var bootn := Node3D.new()
 		body.add_child(bootn)
-		var bt := BoxMesh.new()
-		bt.size = Vector3(0.115, 0.13, 0.31)
-		_part("boot_" + side, bt, boot, bootn).position = Vector3(0, 0.1, 0.0)
-		var cuff := CapsuleMesh.new()
-		cuff.radius = 0.07
-		cuff.height = 0.24
-		_part("cuff_" + side, cuff, boot, bootn).position = Vector3(0, 0.2, -0.03)
-		var bk := BoxMesh.new()
-		bk.size = Vector3(0.15, 0.015, 0.05)
-		_part("buckle_" + side, bk, buckle, bootn).position = Vector3(0, 0.23, 0.02)
+		_part("boot_" + side, boot_mesh, hard_shell, bootn)
 		if side == "l":
 			ski_l = ski
 			boot_l = bootn
@@ -3493,8 +3488,10 @@ func _build_model() -> void:
 			boot_r = bootn
 		_part("shin_" + side, _limb_mesh(0.060, 0.076, SHIN), pants, body)
 		_part("thigh_" + side, _limb_mesh(0.076, 0.094, THIGH), pants, body)
-		_part("uarm_" + side, _limb_mesh(0.066, 0.055, UPPER_ARM), jacket, body)
-		_part("farm_" + side, _limb_mesh(0.056, 0.045, FOREARM), jacket_dark, body)
+		var sleeve := _part("uarm_" + side, _limb_mesh(0.066, 0.055, UPPER_ARM), jacket, body)
+		_part("band_" + side, band, fabric, sleeve)
+		# Clear the red sleeve cap through the full bend of the elbow.
+		_part("farm_" + side, _limb_mesh(0.060, 0.045, FOREARM), jacket_dark, body)
 		var hs := SphereMesh.new()
 		hs.radius = 0.055
 		hs.height = 0.11
@@ -3520,23 +3517,21 @@ func _build_model() -> void:
 	var hm := SphereMesh.new()
 	hm.radius = 0.128
 	hm.height = 0.24
-	_part("helmet", hm, helmet, body)
-	var gg := CapsuleMesh.new()
-	gg.radius = 0.042
-	gg.height = 0.21
-	_part("goggles", gg, goggle, body)
+	# Both curved pieces share the helmet centre; the strap used to clip into its back.
+	var shell := _part("helmet", hm, helmet, body)
+	_part("goggles", gear.visor(), goggle, shell)
 	var strap := CylinderMesh.new()
 	strap.top_radius = 0.131
 	strap.bottom_radius = 0.131
 	strap.height = 0.035
-	_part("strap", strap, _mat(Color(0.08, 0.08, 0.1), 0.6), body)
+	_part("strap", strap, _mat(Color(0.08, 0.08, 0.1), 0.6), shell)
 	var bib := BoxMesh.new()
 	bib.size = Vector3(0.24, 0.27, 0.012)
 	for zf: float in [1.0, -1.0]:
 		var bmi := MeshInstance3D.new()
 		bmi.mesh = bib
 		bmi.material_override = bib_m
-		bmi.position = Vector3(0, 0.015, 0.146 * zf)
+		bmi.position = Vector3(0, 0.015, BIB_OFFSET * zf)
 		bib_anchor.add_child(bmi)
 		var num := Label3D.new()
 		num.text = "27"
