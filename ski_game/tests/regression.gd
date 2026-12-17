@@ -298,7 +298,7 @@ func _test_terrain_lod() -> void:
 			tiles[key].append(c)
 	_check(tiles.size() > 100, "Terrain tiles missing")
 	var t := game.terrain
-	for z in [-10.0, 180.0, 700.0, 1300.0]:
+	for z in [-10.0, 180.0, 700.0, 920.0, 1300.0]:
 		for d in [-30.0, 0.0, 30.0]:
 			var skier_pos := t.course_point(z, d)
 			var cam := skier_pos - t.course_dir(z) * 7.0 + Vector3.UP * 2.7
@@ -306,7 +306,7 @@ func _test_terrain_lod() -> void:
 			for key in tiles:
 				var active: Array = []
 				for mi: MeshInstance3D in tiles[key]:
-					var dist := cam.distance_to(mi.get_aabb().get_center())
+					var dist := cam.distance_to(mi.custom_aabb.get_center())
 					if dist >= mi.visibility_range_begin and (mi.visibility_range_end <= 0.0 or dist < mi.visibility_range_end):
 						active.append(mi)
 				_check(active.size() == 1, "%s draws %d levels from z=%.0f" % [key, active.size(), z])

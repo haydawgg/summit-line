@@ -230,6 +230,11 @@ var _rail_antic_side := 1.0  # +1 rail lies to the right of travel
 var _rail_entry := 0.0   # decaying balance jolt from mounting a rail
 var _rail_entry_side := 1.0
 var _switchup_t := 9.0   # time since a switch-up re-lock
+# Separate from the re-lock pulse: re-landing on the same rail need not flip yaw.
+const SWITCH_TURN_TIME := 0.25
+var _turn_offset := 0.0
+var _turn_time := SWITCH_TURN_TIME
+var _brace := 0.0        # prepare for snow before impact, decay through absorption
 var _rail_leave_t := 9.0 # time since leaving a rail (pretzel-out)
 var _rail_leave_amp := 0.0
 var _rail_leave_side := 1.0
@@ -334,7 +339,7 @@ func idle(dt: float) -> void:
 func step(dt: float) -> void:
 	_previous_focus = focus()
 	if not is_crashed:
-		_previous_transform = _pose_transform()
+		_previous_transform = _visual_transform()
 	_t += dt
 	_read_inputs(dt)
 	match state:
@@ -1172,6 +1177,17 @@ func _step_rail(dt: float) -> void:
 ## Deliberate rail switch-up: twist 180 degrees to face the other way on the
 ## rail, count the move and fire the visual flourish + feedback signal.
 func _rail_switchup() -> void:
+	# Stance and scoring switch immediately. Cancel that half turn on the
+	# rendered rig, then ease through it in the direction of the twist stick.
+	# An early dismount/re-tap can interrupt the previous pivot.
+	var remaining := _turn_remaining()
+	if not is_zero_approx(remaining):
+		_turn_offset = remaining - signf(remaining) * PI
+	elif absf(_rx) > 0.05:
+		_turn_offset = PI * signf(_rx)
+	else:
+		_turn_offset = PI if riding_switch else -PI
+	_turn_time = 0.0
 	yaw = wrapf(yaw + PI, -PI, PI)
 	riding_switch = not riding_switch
 	_rail_switch_cd = RAIL_SWITCHUP_CD
@@ -1264,6 +1280,9 @@ func _crash() -> void:
 	_pump = 0.0
 	_pump_armed = false
 	_stagger = 0.0
+	# Seed physics from the contact stance, not a cosmetic pivot or brace.
+	_turn_time = SWITCH_TURN_TIME
+	_brace = 0.0
 	update_visual()
 	_rag_init(w, vel.length())
 	state = St.RAGDOLL
@@ -1371,6 +1390,8 @@ func respawn(p: Vector3, new_yaw: float, spd: float, switch := false) -> void:
 	_rail_entry = 0.0
 	_rail_entry_side = 1.0
 	_switchup_t = 9.0
+	_turn_time = SWITCH_TURN_TIME
+	_brace = 0.0
 	_rail_leave_t = 9.0
 	_rail_leave_amp = 0.0
 	_rail_leave_side = 1.0
@@ -1975,6 +1996,17 @@ func _pose_transform() -> Transform3D:
 	return Transform3D(Basis(smooth_up.cross(fwd).normalized(), smooth_up, fwd), pos)
 
 
+func _turn_remaining() -> float:
+	return _turn_offset * (1.0 - smoothstep(0.0, SWITCH_TURN_TIME, _turn_time))
+
+
+func _visual_transform() -> Transform3D:
+	var xf := _pose_transform()
+	if _turn_time < SWITCH_TURN_TIME:
+		xf.basis *= Basis(Vector3.UP, _turn_remaining())
+	return xf
+
+
 # Crouch sets COM height at takeoff. Keep all pose drivers on the same
 # fixed clock, including those used to construct the crash skeleton.
 func _advance_pose(delta: float) -> void:
@@ -2045,6 +2077,7 @@ func _advance_pose(delta: float) -> void:
 	# switch-ups and unwind in a pretzel-out after leaving the rail.
 	_rail_entry = move_toward(_rail_entry, 0.0, delta * 2.8)
 	_switchup_t += delta
+	_turn_time = minf(_turn_time + delta, SWITCH_TURN_TIME)
 	_rail_leave_t += delta
 	_rail_leave_amp = 0.0
 	if _rail_leave_t < 0.5:
@@ -2090,6 +2123,12 @@ func _advance_pose(delta: float) -> void:
 			tw += (signf(side_err) if absf(side_err) > 0.05 else 1.0) * su * 0.45
 	twist = lerpf(twist, tw, 1.0 - exp(-10.0 * delta))
 
+	# Filter the coarse landing prediction. Ignore terrain chatter and short
+	# hops; the hands should settle more slowly than the skis on contact.
+	var prepare := 0.0
+	if airborne:
+		prepare = smoothstep(0.16, 0.36, air_t) * (1.0 - smoothstep(0.065, 0.32, _land_eta))
+	_brace = lerpf(_brace, prepare, 1.0 - exp(-(24.0 if airborne else 10.0) * delta))
 	_air_weight = move_toward(_air_weight, 1.0 if airborne else 0.0, delta * 7.5)
 	# Finish releasing the old grip before changing hands or target skis.
 	if _grab_weight <= 0.0:
@@ -2185,7 +2224,7 @@ func update_visual(alpha := 1.0, delta := 1.0 / 60.0) -> void:
 	if is_crashed:
 		_visual_ragdoll(alpha)
 		return
-	global_transform = _previous_transform.interpolate_with(_pose_transform(), alpha)
+	global_transform = _previous_transform.interpolate_with(_visual_transform(), alpha)
 	var b_ang := butter * 0.24 if state == St.GROUND else 0.0
 	var piv_pt := Vector3(0, 0, 0.75 * signf(butter)) if absf(butter) > 0.01 else Vector3.ZERO
 	var rot := Basis(Vector3.RIGHT, b_ang)
@@ -2473,10 +2512,6 @@ func _pose(delta := 1.0 / 60.0) -> void:
 	var hip_r := hip - hip_side * 0.1 + Vector3(0, -0.03, 0)
 	var knee_l := _two_bone(ankle_l, hip_l, SHIN, THIGH, lower * Vector3(0.12, 0.0, 1.0))
 	var knee_r := _two_bone(ankle_r, hip_r, SHIN, THIGH, lower * Vector3(-0.12, 0.0, 1.0))
-	_seg(m.shin_l, ankle_l, knee_l)
-	_seg(m.shin_r, ankle_r, knee_r)
-	_seg(m.thigh_l, knee_l, hip_l)
-	_seg(m.thigh_r, knee_r, hip_r)
 
 	var pitch := lerpf(0.32, 1.18, minf(c, 1.0)) + maxf(c - 1.0, 0.0) * 0.5 + butter * 0.25
 	pitch += _load * 0.22 * (1.0 - air) + 0.22 * _coil_w * (1.0 - air)
@@ -2706,6 +2741,32 @@ func _pose(delta := 1.0 / 60.0) -> void:
 	hand_r = sh_r + (hand_r - sh_r).limit_length(reach_cap)
 	_elbow_dir_l = _stable_pole(sh_l, hand_l, ELBOW_POLE_L, _elbow_dir_l)
 	_elbow_dir_r = _stable_pole(sh_r, hand_r, ELBOW_POLE_R, _elbow_dir_r)
+	# Set the knees before the snow arrives, then carry the arm sweep
+	# through compression. Leave grabs, flips and rail balance in charge.
+	# Apply after the bend-plane history so this cannot steer a later ragdoll.
+	var brace := _brace * (1.0 - grip) * (1.0 - hug) * (1.0 - rail_w) * (1.0 - antic)
+	if brace > 0.001:
+		if airborne:
+			var sink := maxf(0.0, 0.4 - c) * brace * clampf(speed / 4.0, 0.0, 1.0)
+			var hip_drop := Vector3(0.0, -0.38, -0.17) * sink
+			hip += hip_drop
+			hip_l += hip_drop
+			hip_r += hip_drop
+			knee_l = _two_bone(ankle_l, hip_l, SHIN, THIGH, lower * Vector3(0.12, 0.0, 1.0))
+			knee_r = _two_bone(ankle_r, hip_r, SHIN, THIGH, lower * Vector3(-0.12, 0.0, 1.0))
+			chest += hip_drop
+			head += hip_drop
+			sh_l += hip_drop
+			sh_r += hip_drop
+			hand_l += hip_drop
+			hand_r += hip_drop
+		var sweep := Vector3(0.14, -0.22 * air, -0.08) * brace
+		hand_l = sh_l + (hand_l + tb * sweep - sh_l).limit_length(reach_cap)
+		hand_r = sh_r + (hand_r + tb * Vector3(-sweep.x, sweep.y, sweep.z) - sh_r).limit_length(reach_cap)
+	_seg(m.shin_l, ankle_l, knee_l)
+	_seg(m.shin_r, ankle_r, knee_r)
+	_seg(m.thigh_l, knee_l, hip_l)
+	_seg(m.thigh_r, knee_r, hip_r)
 	var elbow_l := _two_bone(sh_l, hand_l, UPPER_ARM, FOREARM, _elbow_dir_l)
 	var elbow_r := _two_bone(sh_r, hand_r, UPPER_ARM, FOREARM, _elbow_dir_r)
 
