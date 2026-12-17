@@ -5,3 +5,5 @@ ski_game/.godot/
 # test screenshots
 shots/
 *.tmp
+# Exported game builds (see .github/workflows/release.yml)
+build/

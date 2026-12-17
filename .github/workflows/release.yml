@@ -1,0 +1,66 @@
+name: Release builds
+
+# Push a tag like v0.2.0 to build Windows and Linux zips and attach them to a
+# GitHub Release. Run it by hand (Actions > Release builds > Run workflow) to
+# get the same zips as workflow artifacts without publishing anything.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # Keep in step with project.godot (config/features) and tests.yml.
+  GODOT_VERSION: "4.8"
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Godot and export templates
+        run: |
+          base="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          mkdir -p ~/godot
+          cd ~/godot
+          curl -fsSL -o godot.zip "$base/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          unzip -q godot.zip
+          mv "Godot_v${GODOT_VERSION}-stable_linux.x86_64" godot
+          chmod +x godot
+          curl -fsSL -o templates.tpz "$base/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          dest="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$dest"
+          unzip -q templates.tpz
+          mv templates/* "$dest/"
+
+      - name: Run the tests first
+        run: GODOT_BIN="$HOME/godot/godot" sh tools/run-tests.sh
+
+      - name: Export
+        run: |
+          godot="$HOME/godot/godot"
+          mkdir -p build/windows build/linux
+          "$godot" --headless --path ski_game --import
+          "$godot" --headless --path ski_game --export-release "Windows Desktop" ../build/windows/SummitLine.exe
+          "$godot" --headless --path ski_game --export-release "Linux" ../build/linux/SummitLine.x86_64
+          version="${GITHUB_REF_NAME:-dev}"
+          case "$version" in v*) ;; *) version="dev-${GITHUB_SHA::7}" ;; esac
+          (cd build/windows && zip -qr "../SummitLine-${version}-windows.zip" .)
+          (cd build/linux && zip -qr "../SummitLine-${version}-linux.zip" .)
+          ls -l build
+
+      - name: Keep the zips as workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: summit-line-builds
+          path: build/*.zip
+
+      - name: Attach to the GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" build/*.zip --title "Summit Line $GITHUB_REF_NAME" --generate-notes
