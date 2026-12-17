@@ -27,6 +27,27 @@ const LOD_ANGLE_ERROR := 0.002
 const LOD_FAR := 30000.0
 # How far a camera can stray beyond the piste edge (orbit and crash views).
 const CAMERA_REACH := 25.0
+# Leave both the fences and the full crash/orbit camera envelope untouched.
+const SPUR_START := CAMERA_REACH + 7.0
+const SPUR_END := 650.0
+# Crest station, half-length, signed distance beyond the fence, relief (m).
+# Park: a low shoulder on the warm-up, twin rock ribs behind the first fork,
+# then two opposite-sided headwalls marking the XL landings.
+const PARK_SPURS := [
+	Vector4(215, 230, 165, 70),
+	Vector4(565, 235, -148, 155),
+	Vector4(655, 175, 115, 55),
+	Vector4(950, 185, -125, 170),
+	Vector4(1360, 255, 208, 113),
+]
+# Race: long staggered walls reveal one another at each jump. Leave a big
+# opening at the steep rollover and widen out again on the finish straight.
+const RACE_SPURS := [
+	Vector4(505, 420, -180, 225),
+	Vector4(1000, 340, 195, 102),
+	Vector4(1710, 315, -145, 193),
+	Vector4(2225, 305, 165, 85),
+]
 const RING_CENTER := Vector2(0.0, 1900.0)
 const PARK_GRADE := 0.17
 const PARK_END := 1440.0
@@ -260,6 +281,23 @@ func _feature(f: Dictionary, d: float, z: float) -> float:
 	return p * lat
 
 
+## Ribs sweep uphill as they recede. Reuse the knoll sample to bend both
+## the face and the crest without adding high-frequency noise that forces
+## distant tiles to their finest LOD. Ease out at both edges of the apron.
+func _spur_height(z: float, d: float, edge: float, roll: float) -> float:
+	var rise := 0.0
+	for spur: Vector4 in (PARK_SPURS if park else RACE_SPURS):
+		if d * spur.z <= 0.0:
+			continue
+		var crest := absf(spur.z) + 11.0 * roll
+		var along := absf(z - spur.x + 0.35 * (edge - crest) + 17.0 * roll)
+		if along >= spur.y:
+			continue
+		var face := smoothstep(SPUR_START, crest, edge) * (1.0 - smoothstep(crest, SPUR_END, edge))
+		rise += spur.w * face * (1.0 - smoothstep(0.0, spur.y, along))
+	return rise * (1.0 + 0.12 * roll)
+
+
 func raw_height(x: float, z: float) -> float:
 	var c := center_x(z)
 	var d := x - c
@@ -284,7 +322,10 @@ func raw_height(x: float, z: float) -> float:
 	if park:
 		# The park is shaped flat, so the kickers keep their designed angles.
 		roll = lerpf(0.3, 1.4, smoothstep(3.0, 30.0, e))
-	h += n_roll.get_noise_2d(x, z) * (roll + minf(e * 0.035, 9.0))
+	var knolls := n_roll.get_noise_2d(x, z)
+	h += knolls * (roll + minf(e * 0.035, 9.0))
+	if a > SPUR_START and a < SPUR_END:
+		h += _spur_height(z, d, a, knolls)
 	if e > 1.0:
 		h += n_detail.get_noise_2d(x, z) * clampf(e / 30.0, 0.0, 1.0) * (1.2 + minf(e * 0.006, 4.0))
 	if z > 3400.0:
@@ -539,7 +580,7 @@ func _gen_chunk(ci: int) -> void:
 		lods.append(_lod_arrays(verts, ln, uvs, nc, lines[k][0], lines[k][1], skirt))
 	lo.y -= skirt
 	_mutex.lock()
-	_results[ci] = {"lods": lods, "errors": errors, "base": base, "radius": (hi - lo).length() * 0.5}
+	_results[ci] = {"lods": lods, "errors": errors, "base": base, "bounds": AABB(lo, hi - lo)}
 	_mutex.unlock()
 
 
@@ -699,7 +740,8 @@ func build_terrain(parent: Node3D, material: Material) -> void:
 	for ci in nchunks:
 		var res: Dictionary = _results[ci]
 		var errors: Array = res.errors
-		var radius: float = res.radius
+		var bounds: AABB = res.bounds
+		var radius := bounds.size.length() * 0.5
 		# Nearest-point distance at which each level may take over. Godot
 		# measures visibility ranges to the tile centre, so add its radius.
 		var base: int = res.base
@@ -721,6 +763,10 @@ func build_terrain(parent: Node3D, material: Material) -> void:
 			mesh.surface_set_material(0, material)
 			var mi := MeshInstance3D.new()
 			mi.mesh = mesh
+			# A coarse grid can miss the crest. Use one full-grid bounding box
+			# (including the skirt) so all LODs measure from the same centre
+			# and never leave a gap or double-draw during a handoff.
+			mi.custom_aabb = bounds
 			mi.name = "TerrainChunk%d_LOD%d" % [ci, k]
 			mi.visibility_range_begin = begin
 			mi.visibility_range_end = end

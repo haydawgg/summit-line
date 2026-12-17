@@ -57,6 +57,22 @@ float cloud_shade(vec3 p, float dist, vec3 dpx, vec3 dpy) {
 	return 1.0 - smoothstep(0.55, 0.68, n) * cloud_shadow * smoothstep(250.0, 550.0, dist);
 }
 
+// Coverage of a spray mark along either side of the piste. Filter in
+// metres before wrapping the pattern: at grazing angles the 3 m dashes
+// merge to their mean instead of breaking into a dotted trail of sparks.
+float edge_dye(float offset, float z) {
+	float pixel = max(fwidth(offset), 0.09);
+	float along_pixel = fwidth(z);
+	float half_band = 0.105;
+	float overlap = half_band + 0.5 * pixel - abs(offset);
+	if (overlap <= 0.0) {
+		return 0.0;
+	}
+	float band = min(1.0, min(overlap, 2.0 * half_band) / pixel);
+	float dash = 1.0 - smoothstep(0.21, 0.36, abs(fract(z / 3.0) - 0.5));
+	return band * mix(0.5 + 0.5 * dash, 0.785, smoothstep(0.3, 1.5, along_pixel));
+}
+
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	wnorm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
@@ -88,23 +104,37 @@ void fragment() {
 			* (1.0 - smoothstep(80.0, 160.0, dist));
 	float groomed = piste - bank;
 
-	// Reuse the snow noise for subtle steering drift and uneven compaction.
-	float across = lat.x + (med - 0.5) * 0.12;
+	// The tiller leaves a compacted overlap on one side of each pass and
+	// pushes a low ridge of loose snow up the other. Keep this relief in
+	// course space so it bends with the run, even across mesh LODs.
+	float across = lat.x + (med - 0.5) * 0.18;
 	float footprint = fwidth(across); // metres per pixel, before wrapping
-	float pass_x = (fract(across / 4.4 + 0.27) - 0.5) * 4.4;
-	float seam = (1.0 - smoothstep(0.0, 0.13, abs(pass_x)))
-			* (1.0 - smoothstep(0.04, 0.16, footprint)) * groomed * fine_fade;
-	pert.x -= seam * pass_x * 2.8;
+	float seam = 0.0;
+	float overlap = 0.0;
+	float ridge = 0.0;
+	float trough = 0.0;
+	if (groomed > 0.0 && dist < 115.0 && footprint < 0.58) {
+		float pass_x = (fract(across / 4.4 + 0.27) - 0.5) * 4.4;
+		seam = (1.0 - smoothstep(0.0, 0.13, abs(pass_x)))
+				* (1.0 - smoothstep(0.04, 0.16, footprint)) * groomed * fine_fade;
+		float pass_fade = groomed * (1.0 - smoothstep(35.0, 115.0, dist))
+				* (1.0 - smoothstep(0.16, 0.58, footprint));
+		overlap = (1.0 - smoothstep(0.0, 0.78, abs(pass_x - 0.22)))
+				* pass_fade * (0.35 + med);
+		ridge = (1.0 - smoothstep(0.0, 0.36, abs(pass_x + 0.27)))
+				* pass_fade * (0.5 + sml);
+		pert.x += (pass_x + 0.27) * ridge * 0.58 - seam * pass_x * 2.8;
 
-	// Forty comb teeth per 4.4 m pass. Average out the grooves before
-	// their spacing falls below two pixels. The wider seam lasts longer.
-	float pressure = groomed * fine_fade * (0.65 + 0.65 * sml);
-	float comb = pressure * (1.0 - smoothstep(0.014, 0.045, footprint));
-	float trough = 0.5 * pressure;
-	if (comb > 0.0) {
-		float phase = across * (6.2831853 / 0.11);
-		pert.x += sin(phase) * (0.16 * comb);
-		trough -= 0.5 * cos(phase) * comb;
+		// Forty comb teeth per 4.4 m pass. Average out the grooves before
+		// their spacing falls below two pixels. The wider seam lasts longer.
+		float pressure = groomed * fine_fade * (0.65 + 0.65 * sml) * (1.0 - 0.52 * overlap);
+		float comb = pressure * (1.0 - smoothstep(0.014, 0.045, footprint));
+		trough = 0.5 * pressure;
+		if (comb > 0.0) {
+			float phase = across * (6.2831853 / 0.11);
+			pert.x += sin(phase) * (0.16 * comb);
+			trough -= 0.5 * cos(phase) * comb;
+		}
 	}
 
 	// ---- mountain faces
@@ -144,7 +174,7 @@ void fragment() {
 		// Snow sticks below ~48 degrees, more in gullies and on ledges, and
 		// is stripped from the ribs between them. Breakup only matters on
 		// steep ground, so moderate slopes stay white instead of freckling.
-		float breakup = smoothstep(0.92, 0.62, gn.y);
+		float breakup = 1.0 - smoothstep(0.62, 0.92, gn.y);
 		float hold = gn.y + ((gully - 0.5) * 0.4 + (tri_big - 0.5) * 0.3 + (tri_med - 0.5) * 0.05) * breakup
 				+ ledge * 0.07;
 		rock = (1.0 - smoothstep(0.64, 0.69, hold)) * (1.0 - piste) * rock_amount;
@@ -158,12 +188,19 @@ void fragment() {
 	}
 
 	vec3 snow_c = snow_color * (0.95 + 0.06 * big);
-	// Dense troughs hold a cooler shadow even in diffuse light.
-	snow_c *= vec3(1.0) - vec3(0.21, 0.145, 0.068) * (trough + seam);
+	// Cool the compressed surface and recover shape under warm light.
+	// The broad change follows the actual sun-facing slope of each jump,
+	// independent of the corduroy and without drawing artificial lip lines.
+	float lee = 1.0 - smoothstep(0.34, 0.68, dot(gn, sun_dir));
+	float ice = (0.22 + 0.52 * lee + 0.32 * (med - 0.5)) * groomed;
+	snow_c *= vec3(1.0) - vec3(0.38, 0.19, 0.032) * ice;
+	snow_c *= vec3(1.0) - vec3(0.21, 0.145, 0.068) * (trough + seam + 0.78 * overlap);
+	snow_c += vec3(0.074, 0.062, 0.042) * ridge;
 	// Dense blue snow on cut faces separates the groomed line from its shoulders.
 	snow_c *= mix(vec3(1.0), vec3(0.48, 0.71, 0.94), bank);
-	// wind-polished tone variation off piste
-	snow_c *= mix(1.0, 0.93 + 0.09 * med, 1.0 - piste);
+	// Wind-polished drifts in the shade stay cooler than the open powder.
+	float drift = (1.0 - piste) * (0.28 + 0.72 * lee) * (1.0 - med);
+	snow_c *= vec3(1.0) - vec3(0.32, 0.18, 0.07) * drift;
 	snow_c = mix(snow_c, snow_c * vec3(0.9, 0.92, 0.95), scour * 0.6);
 
 	// rock faces read their own coarse relief, not the snow ripples
@@ -171,10 +208,9 @@ void fragment() {
 	vec3 n = normalize(gn + vec3(pert.x, 0.0, pert.y));
 
 	// ---- blue dye lines along the piste edges
-	float edge_d = abs(ad - (lat.y - 1.0));
-	float dye = (1.0 - smoothstep(0.05, 0.14, edge_d)) * on_course * step(wpos.z, course_len) * step(0.0, wpos.z);
-	float dash = smoothstep(0.35, 0.5, fract(wpos.z / 3.0)) ;
-	dye *= mix(0.5, 1.0, dash) * (0.6 + 0.4 * sml) * (1.0 - smoothstep(60.0, 260.0, dist));
+	float dye = edge_dye(ad - (lat.y - 1.0), wpos.z);
+	dye *= step(0.0, wpos.z) * step(wpos.z, course_len)
+			* (0.6 + 0.4 * sml) * (1.0 - smoothstep(60.0, 260.0, dist));
 
 	vec3 alb = mix(snow_c, rock_c, rock);
 	alb = mix(alb, dye_color, dye * 0.75);

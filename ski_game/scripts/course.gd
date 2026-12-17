@@ -15,6 +15,7 @@ var _flag_shader: Shader
 var _pole_red: StandardMaterial3D
 var _pole_blue: StandardMaterial3D
 var _sign_font: SystemFont
+var _models := preload("res://scripts/course_models.gd").new()
 
 
 func build(t: Terrain) -> void:
@@ -65,11 +66,12 @@ func _batch(mesh: Mesh, mat: Material, xforms: Array[Transform3D], colors: Array
 	add_child(mmi)
 
 
-func _flag_mat(flutter: float) -> ShaderMaterial:
+func _flag_mat(panel: QuadMesh, flutter: float) -> ShaderMaterial:
 	var fm := ShaderMaterial.new()
 	fm.shader = _flag_shader
 	fm.set_shader_parameter("instance_color", true)
 	fm.set_shader_parameter("flutter", flutter)
+	fm.set_shader_parameter("aspect", panel.size.y / panel.size.x)
 	return fm
 
 
@@ -90,6 +92,7 @@ func _build_gates() -> void:
 	pole_mesh.bottom_radius = 0.022
 	pole_mesh.height = 1.9
 	pole_mesh.radial_segments = 8
+	pole_mesh.rings = 0
 	var panel := QuadMesh.new()
 	panel.size = Vector2(1.0, 0.75)
 	panel.subdivide_width = 10
@@ -116,7 +119,11 @@ func _build_gates() -> void:
 		z += rng.randf_range(46.0, 60.0)
 	_batch(pole_mesh, _pole_red, poles[true])
 	_batch(pole_mesh, _pole_blue, poles[false])
-	_batch(panel, _flag_mat(1.0), panels, colors)
+	_batch(panel, _flag_mat(panel, 1.0), panels, colors)
+	var trim: Array[Transform3D] = []
+	trim.append_array(poles[true])
+	trim.append_array(poles[false])
+	_batch(_models.gate_trim(), null, trim)
 
 
 func _make_gate(z: float, d: float, red: bool, poles: Array[Transform3D], panels: Array[Transform3D],
@@ -228,25 +235,13 @@ func _build_arch(z: float, text: String, col: Color) -> void:
 	var root := Node3D.new()
 	root.transform = Transform3D(b, c)
 	add_child(root)
-	var pillar_mat := _mat(Color(0.92, 0.93, 0.95), 0.4)
-	var banner_mat := _mat(col, 0.5)
-	for s: float in [-1.0, 1.0]:
-		var px := float(s) * hw
-		var ground := terrain.height(c.x + b.x.x * px, c.z + b.x.z * px) - c.y
-		var pm := BoxMesh.new()
-		pm.size = Vector3(0.7, 6.5 - ground + 1.0, 0.7)
-		var pmi := MeshInstance3D.new()
-		pmi.mesh = pm
-		pmi.material_override = pillar_mat
-		pmi.position = Vector3(px, ground + (6.5 - ground + 1.0) * 0.5 - 1.0, 0)
-		root.add_child(pmi)
-	var bm := BoxMesh.new()
-	bm.size = Vector3(hw * 2.0 + 0.7, 1.7, 0.5)
-	var bmi := MeshInstance3D.new()
-	bmi.mesh = bm
-	bmi.material_override = banner_mat
-	bmi.position = Vector3(0, 6.5, 0)
-	root.add_child(bmi)
+	var foot := Vector2.ZERO
+	for i in 2:
+		var p := c + b.x * (-hw if i == 0 else hw)
+		foot[i] = terrain.height(p.x, p.z) - c.y
+	var portal := MeshInstance3D.new()
+	portal.mesh = _models.portal(hw, foot, col, z > 0)
+	root.add_child(portal)
 	for facing: float in [-1.0, 1.0]:
 		var l := _label(text, 150 if text.length() < 8 else 110, Color(1, 1, 1))
 		l.position = Vector3(0, 6.5, 0.27 * facing)
@@ -274,30 +269,9 @@ func _build_start_hut() -> void:
 	var root := Node3D.new()
 	root.transform = Transform3D(_frame(z), c)
 	add_child(root)
-	var wood := _mat(Color(0.36, 0.22, 0.13), 0.8)
-	var roof_m := _mat(Color(0.2, 0.21, 0.23), 0.6)
-	var glass := _mat(Color(0.1, 0.14, 0.2), 0.05, 0.6)
-	var hut := BoxMesh.new()
-	hut.size = Vector3(9.0, 3.4, 4.0)
-	var hmi := MeshInstance3D.new()
-	hmi.mesh = hut
-	hmi.material_override = wood
-	hmi.position = Vector3(0, 1.3, -2.0)
-	root.add_child(hmi)
-	var roof := PrismMesh.new()
-	roof.size = Vector3(9.8, 1.4, 4.8)
-	var rmi := MeshInstance3D.new()
-	rmi.mesh = roof
-	rmi.material_override = roof_m
-	rmi.position = Vector3(0, 3.7, -2.0)
-	root.add_child(rmi)
-	var win := BoxMesh.new()
-	win.size = Vector3(6.0, 1.0, 0.05)
-	var wmi := MeshInstance3D.new()
-	wmi.mesh = win
-	wmi.material_override = glass
-	wmi.position = Vector3(0, 2.0, 0.01)
-	root.add_child(wmi)
+	var hut := MeshInstance3D.new()
+	hut.mesh = _models.hut()
+	root.add_child(hut)
 
 
 func _build_kicker_marks() -> void:
@@ -321,6 +295,8 @@ func _build_finish_flags(end_z: float) -> void:
 	pole.top_radius = 0.05
 	pole.bottom_radius = 0.06
 	pole.height = 7.0
+	pole.radial_segments = 12
+	pole.rings = 0
 	var banner := QuadMesh.new()
 	banner.size = Vector2(1.1, 3.2)
 	banner.subdivide_width = 6
@@ -338,7 +314,7 @@ func _build_finish_flags(end_z: float) -> void:
 			colors.append(cols[i % cols.size()])
 			i += 1
 	_batch(pole, pole_mat, poles)
-	_batch(banner, _flag_mat(2.5), banners, colors)
+	_batch(banner, _flag_mat(banner, 2.5), banners, colors)
 
 
 # -------------------------------------------------------------- wayfinding --
@@ -404,7 +380,11 @@ func _build_park() -> void:
 	var landing := _edge_mask(3, 5)
 	var box_entry := _edge_mask(2, 12)
 	var rail_entry := _edge_mask(3, 12)
-	var boards: Array[Transform3D] = []
+	var jump := Color(1.0, 0.82, 0.2)
+	var ride_on := Color(0.24, 1.0, 0.8)
+	var ollie := Color(1.0, 0.52, 0.2)
+	var boards := {jump: [] as Array[Transform3D], ride_on: [] as Array[Transform3D],
+			ollie: [] as Array[Transform3D]}
 	for f in terrain.features:
 		if f.kind != "kicker":
 			continue
@@ -420,8 +400,8 @@ func _build_park() -> void:
 		var start := deck_end + Terrain.KNUCKLE
 		_corridor(landing, BLUE, terrain.course_point(start, d),
 				terrain.course_point(start + float(f.lin), d), w * 0.94)
-		boards.append(_approach_board(lip - 16.0, d, w * 0.5 + 2.0,
-				String(f.size), "%d m DECK" % int(f.t), Color(1.0, 0.82, 0.2)))
+		boards[jump].append(_approach_board(lip - 16.0, d, w * 0.5 + 2.0,
+				String(f.size), "%d m DECK" % int(f.t), jump))
 
 	for r in terrain.rails:
 		if r.has("prev"):
@@ -430,8 +410,8 @@ func _build_park() -> void:
 		var b: Vector3 = r.b
 		var box: bool = r.kind == "box"
 		var title := "BOX" if box else ("KINK" if r.has("next") else "RAIL")
-		var accent := Color(0.24, 1.0, 0.8) if box else Color(1.0, 0.52, 0.2)
-		boards.append(_approach_board(a.z - 16.0, a.x - terrain.center_x(a.z), 3.6,
+		var accent := ride_on if box else ollie
+		boards[accent].append(_approach_board(a.z - 16.0, a.x - terrain.center_x(a.z), 3.6,
 				title, "RIDE ON" if box else "OLLIE", accent))
 		# Extend the actual top line uphill: a clean approach should be
 		# parallel to the first rail segment, not the bend in the piste.
@@ -442,81 +422,17 @@ func _build_park() -> void:
 				Color(0.02, 0.55, 0.48) if box else Color(0.96, 0.32, 0.05),
 				terrain.point(start.x, start.z), terrain.point(end.x, end.z), 2.2)
 
-	var board_mesh := BoxMesh.new()
-	board_mesh.size = Vector3(2.3, 1.46, 0.08)
-	var posts: Array[Transform3D] = []
-	for frame in boards:
-		posts.append(frame.translated_local(Vector3.DOWN * 1.2))
-	var pole := CylinderMesh.new()
-	pole.top_radius = 0.045
-	pole.bottom_radius = 0.045
-	pole.height = 1.3
-	pole.radial_segments = 8
-	var sign_mat := _mat(Color(0.055, 0.085, 0.15), 0.65)
-	_batch(board_mesh, sign_mat, boards)
-	_batch(pole, sign_mat, posts)
+	for accent: Color in boards:
+		_batch(_models.board(accent), null, boards[accent])
 	_build_rails()
 
 
 func _build_rails() -> void:
-	var metal := _mat(Color(0.78, 0.8, 0.84), 0.22, 1.0)
-	var post_mat := _mat(Color(0.12, 0.12, 0.14), 0.5, 0.3)
-	var box_cols := [Color(0.98, 0.75, 0.05), Color(0.05, 0.6, 0.95), Color(0.9, 0.15, 0.4)]
-	var bi := 0
 	for r in terrain.rails:
 		var a: Vector3 = r.a
 		var b: Vector3 = r.b
-		var d := b - a
-		var length := d.length()
-		var dir := d / length
-		var x := Vector3.UP.cross(dir).normalized()
-		var y := dir.cross(x)
-		var basis := Basis(x, y, dir)
-		var mid := (a + b) * 0.5
-		if r.kind == "box":
-			var side_mat := _mat(box_cols[bi % box_cols.size()], 0.45)
-			bi += 1
-			var top := MeshInstance3D.new()
-			var tm := BoxMesh.new()
-			tm.size = Vector3(float(r.half_w) * 2.0, 0.04, length)
-			top.mesh = tm
-			top.material_override = metal
-			top.transform = Transform3D(basis, mid - y * 0.02)
-			add_child(top)
-			# one block along the slope, buried in the snow beneath
-			var ground_a := terrain.raw_height(a.x, a.z)
-			var ground_b := terrain.raw_height(b.x, b.z)
-			var depth := maxf(a.y - ground_a, b.y - ground_b) + 0.4
-			var blk := MeshInstance3D.new()
-			var bm := BoxMesh.new()
-			bm.size = Vector3(float(r.half_w) * 2.0 - 0.03, depth, length)
-			blk.mesh = bm
-			blk.material_override = side_mat
-			blk.transform = Transform3D(basis, mid - y * (0.04 + depth * 0.5))
-			add_child(blk)
-		else:
-			var tube := MeshInstance3D.new()
-			var cm := CylinderMesh.new()
-			cm.top_radius = 0.04
-			cm.bottom_radius = 0.04
-			cm.height = length
-			cm.radial_segments = 12
-			tube.mesh = cm
-			tube.material_override = metal
-			# cylinder axis is Y; point it along the rail, centre just below the top line
-			tube.transform = Transform3D(Basis(x, dir, -y), mid - Vector3.UP * 0.04)
-			add_child(tube)
-			var posts := maxi(2, int(length / 3.0) + 1)
-			for k in posts:
-				var pt := a + d * (float(k) / (posts - 1)) * 0.94 + d * 0.03
-				var ground := terrain.raw_height(pt.x, pt.z)
-				var ph := pt.y - 0.08 - ground + 0.2
-				var post := MeshInstance3D.new()
-				var pmesh := CylinderMesh.new()
-				pmesh.top_radius = 0.035
-				pmesh.bottom_radius = 0.045
-				pmesh.height = ph
-				post.mesh = pmesh
-				post.material_override = post_mat
-				post.position = Vector3(pt.x, ground - 0.2 + ph * 0.5, pt.z)
-				add_child(post)
+		var axis := Vector3(b.x - a.x, 0, b.z - a.z).normalized()
+		var feature := MeshInstance3D.new()
+		feature.mesh = _models.feature(r, terrain)
+		feature.transform = Transform3D(Basis(Vector3.UP.cross(axis), Vector3.UP, axis), a)
+		add_child(feature)
