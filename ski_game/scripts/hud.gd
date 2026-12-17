@@ -251,8 +251,7 @@ var time_label: Label
 var sub_label: Label
 var speed_label: Label
 var unit_label: Label
-var gates_label: Label
-var miss_label: Label
+var race_panel: RacePanel
 var progress_fill: ColorRect
 var progress_bg: ColorRect
 var score_label: Label
@@ -341,12 +340,11 @@ func _ready() -> void:
 	sub_label = _label("", 20, font_bold, Color(1, 1, 1, 0.85), HORIZONTAL_ALIGNMENT_CENTER)
 	_place(sub_label, Control.PRESET_TOP_WIDE, 0, 96, 0, 130)
 	race_box.add_child(sub_label)
-	gates_label = _label("", 22, font_bold, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
-	_place(gates_label, Control.PRESET_BOTTOM_LEFT, 44, -254, 460, -224)
-	race_box.add_child(gates_label)
-	miss_label = _label("", 18, font_bold, Color(1.0, 0.45, 0.4), HORIZONTAL_ALIGNMENT_LEFT)
-	_place(miss_label, Control.PRESET_BOTTOM_LEFT, 44, -224, 460, -198)
-	race_box.add_child(miss_label)
+	race_panel = RacePanel.new()
+	race_panel.font = font_bold
+	race_panel.bold = font_black
+	_place(race_panel, Control.PRESET_TOP_LEFT, 36, 32, 390, 194)
+	race_box.add_child(race_panel)
 
 	score_label = _label("0", 54, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
 	_place(score_label, Control.PRESET_TOP_WIDE, 0, 22, 0, 100)
@@ -565,6 +563,7 @@ func _build_finish() -> void:
 	finish_box.offset_right = 300
 	finish_box.offset_top = -230
 	finish_box.offset_bottom = 230
+	finish_box.grow_vertical = Control.GROW_DIRECTION_BOTH
 	finish_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(finish_box)
 	finish_vbox = VBoxContainer.new()
@@ -866,7 +865,7 @@ func update_hints(s: Skier, elapsed: float, live: bool, delta: float) -> void:
 		_hint(title, _feedback)
 	elif elapsed < 3.5:
 		_hint("CARVE   ·   A / D   or   LEFT STICK", "Ease into turns to keep your speed." if _park
-				else "Start turning early. Aim between the poles.")
+				else "Aim between the poles. Keep the dot inside the gate.")
 	else:
 		hint_panel.visible = false
 		if not _skid_shown:
@@ -881,9 +880,8 @@ func update_hints(s: Skier, elapsed: float, live: bool, delta: float) -> void:
 # --------------------------------------------------------------- updates --
 
 static func fmt_time(t: float) -> String:
-	t = maxf(t, 0.0)
-	var mins := int(t / 60.0)
-	return "%d:%05.2f" % [mins, t - mins * 60.0]
+	var hundredths := roundi(maxf(t, 0.0) * 100.0)
+	return "%d:%02d.%02d" % [hundredths / 6000, hundredths / 100 % 60, hundredths % 100]
 
 
 static func fmt_int(v: int) -> String:
@@ -939,8 +937,8 @@ func show_title(on: bool, park: bool) -> void:
 				"POP", "Hold Space / LT. Release at the lip of the jump.",
 				"SPIN", "Hold ← / → or right stick sideways. Let go at takeoff."]
 	else:
-		mode_desc.text = "Race through 36 gates and 4 jumps. Each miss adds 2 seconds."
-		tips = ["CARVE", "A / D or left stick. Turn early to line up the next gate.",
+		mode_desc.text = "36 gates. 4 jumps. Each miss adds 2 s. Finish to set your pace."
+		tips = ["CARVE", "A / D or left stick. With hints on, keep the dot between the marks.",
 				"TUCK", "Hold Shift / RT for speed on the straights.",
 				"BONUS", "Each clean 360 or flip takes a second off your time."]
 	for i in tips.size():
@@ -956,8 +954,7 @@ func set_assist(name: String) -> void:
 	assist_label.text = "LANDING ASSIST  " + name + "   (D-PAD ↑ / F4)"
 
 
-func update_race(t: float, penalty: float, bonus: float, kmh: float, passed: int, missed: int,
-		total: int, progress: float, delta: float) -> void:
+func update_race(t: float, penalty: float, bonus: float, kmh: float, progress: float, delta: float) -> void:
 	_t += delta
 	time_label.text = fmt_time(t)
 	var parts: Array[String] = []
@@ -967,8 +964,6 @@ func update_race(t: float, penalty: float, bonus: float, kmh: float, passed: int
 		parts.append("−%.1f s" % bonus)
 	sub_label.text = "    ".join(parts)
 	speed_label.text = "%d" % int(roundf(kmh))
-	gates_label.text = "GATES  %d / %d" % [passed + missed, total]
-	miss_label.text = ("%d MISSED" % missed) if missed > 0 else ""
 	progress_fill.size = Vector2(340.0 * clampf(progress, 0.0, 1.0), 3)
 
 	if msg_t > 0.0:
@@ -1101,25 +1096,79 @@ func _row(a: String, b: String) -> HBoxContainer:
 
 func _clear_finish() -> void:
 	for c in finish_vbox.get_children():
+		finish_vbox.remove_child(c)
 		c.queue_free()
+	# Discard the denser race backdrop and extra height on the next result.
+	var panel := finish_box.get_theme_stylebox("panel") as StyleBoxFlat
+	panel.bg_color.a = 0.68
+	finish_box.offset_top = -230
+	finish_box.offset_bottom = 230
 
 
 func show_finish(run: float, penalty: float, bonus: float, final_t: float, best: float, record: bool,
-		passed: int, total: int, top_kmh: float) -> void:
+		passed: int, total: int, top_kmh: float, pace: RacePace, improved: bool, replay: bool) -> void:
 	_clear_finish()
-	finish_vbox.add_child(_label("FINISH", 22, font_bold, Color(1, 1, 1, 0.75), HORIZONTAL_ALIGNMENT_CENTER))
-	finish_vbox.add_child(_label(fmt_time(final_t), 78, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
+	race_box.visible = false
+	_clear_popups()
+	# Keep the orbiting skier from passing through the timing columns.
+	var panel := finish_box.get_theme_stylebox("panel") as StyleBoxFlat
+	panel.bg_color.a = 0.93
+	var heading := "RACE REPLAY" if replay else "FINISH"
 	if record:
-		finish_vbox.add_child(_label("NEW COURSE RECORD", 22, font_black, Color(1.0, 0.82, 0.2), HORIZONTAL_ALIGNMENT_CENTER))
-	elif best > 0.0:
-		finish_vbox.add_child(_label("BEST %s   (+%.2f)" % [fmt_time(best), final_t - best], 20, font_bold, Color(1, 1, 1, 0.8), HORIZONTAL_ALIGNMENT_CENTER))
+		heading = "NEW COURSE RECORD"
+	elif improved:
+		heading = "PACE SET" if pace.target.is_empty() else "NEW PACE"
+	finish_vbox.add_child(_label(heading, 22, font_black, ACCENT if record else Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
+	finish_vbox.add_child(_label(fmt_time(final_t), 58, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
+	if best > 0.0:
+		var label := "PREVIOUS BEST" if record else "BEST"
+		var comparison := "%s  %s    (%s s)" % [label, fmt_time(best), RacePace.signed_time(final_t - best)]
+		finish_vbox.add_child(_label(comparison, 19, font_bold, RacePanel.MUTED, HORIZONTAL_ALIGNMENT_CENTER))
 	finish_vbox.add_child(_row("Run time", fmt_time(run)))
-	finish_vbox.add_child(_row("Gates", "%d / %d" % [passed, total]))
+	finish_vbox.add_child(_row("Gates cleared", "%d / %d" % [passed, total]))
 	finish_vbox.add_child(_row("Penalties", "+%.1f s" % penalty))
-	finish_vbox.add_child(_row("Trick bonus", "−%.1f s" % bonus))
+	finish_vbox.add_child(_row("Trick bonus", "−%.1f s" % bonus if bonus > 0.0 else "0.0 s"))
 	finish_vbox.add_child(_row("Top speed", "%d km/h" % int(top_kmh)))
-	finish_vbox.add_child(_label("A / SPACE  go again", 20, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
+	var rows := pace.sectors()
+	if not rows.is_empty():
+		finish_vbox.add_child(HSeparator.new())
+		var grid := GridContainer.new()
+		grid.columns = 4
+		grid.add_theme_constant_override("h_separation", 14)
+		finish_vbox.add_child(grid)
+		for title in ["GATES", "MISSES", "TIME", "VS PACE"]:
+			_sector_cell(grid, title, ACCENT)
+		var loss := 0.0
+		var focus := ""
+		for row in rows:
+			var gates := "%02d – %02d" % [row.start, row.end]
+			_sector_cell(grid, gates, Color.WHITE)
+			_sector_cell(grid, str(row.missed), RacePanel.CORAL if row.missed > 0 else RacePanel.MUTED)
+			_sector_cell(grid, fmt_time(row.time), Color.WHITE)
+			var diff: float = row.gap
+			var tint := Color.WHITE
+			if absf(diff) >= 0.005:
+				tint = RacePanel.ICE if diff < 0.0 else RacePanel.CORAL
+			_sector_cell(grid, "—" if is_nan(diff) else RacePace.signed_time(diff), tint)
+			if diff > loss and diff >= 0.005:
+				loss = diff
+				focus = "Most time lost: gates %s   (+%.2f s)" % [gates, loss]
+		if focus != "":
+			finish_vbox.add_child(_label(focus, 18, font_bold, RacePanel.CORAL, HORIZONTAL_ALIGNMENT_CENTER))
+	var retry := "A / SPACE  go again"
+	if replay:
+		retry = "F6   back to title"
+	elif improved:
+		retry = "A / SPACE  race your new pace"
+	finish_vbox.add_child(_label(retry, 20, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
 	finish_box.visible = true
+
+
+func _sector_cell(grid: GridContainer, value: String, tint: Color) -> void:
+	var first := grid.get_child_count() % 4 == 0
+	var cell := _label(value, 18, font_bold, tint, HORIZONTAL_ALIGNMENT_LEFT if first else HORIZONTAL_ALIGNMENT_RIGHT)
+	cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.add_child(cell)
 
 
 func show_park_finish(score: int, best: int, record: bool, best_trick: String, best_pts: int, bailed := false) -> void:
