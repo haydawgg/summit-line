@@ -89,6 +89,12 @@ func _run() -> void:
 	var today := game.course.gates.map(func(g: Dictionary) -> float: return g.d)
 	_check(today != classic and game.course_seed == game._daily_seed(), "Daily layout did not reseed the gates")
 	_check(game.best_time < 0.0, "Daily layout showed the Classic best time")
+	FileAccess.open("user://ghost_daily_20000101_old.bin", FileAccess.WRITE).store_8(0)
+	game.ghost.track = PackedVector3Array([Vector3.ZERO])
+	game.ghost.yaws = PackedFloat32Array([0.0])
+	game._save_ghost()
+	_check(not FileAccess.file_exists("user://ghost_daily_20000101_old.bin")
+			and FileAccess.file_exists(game._ghost_path()), "Old Daily ghosts were not cleared")
 	game._set_daily(false)
 	_check(game.course.gates.map(func(g: Dictionary) -> float: return g.d) == classic,
 			"Classic layout did not come back")

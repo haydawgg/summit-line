@@ -970,8 +970,16 @@ func _load_layout_records() -> void:
 
 
 func _save_ghost() -> void:
-	if ghost.save(_ghost_path()) != OK:
+	var path := _ghost_path()
+	if ghost.save(path) != OK:
 		push_error("Could not save the race ghost")
+		return
+	if daily:
+		# Only today's Daily ghost is ever raced; drop earlier days'.
+		for f in DirAccess.get_files_at("user://"):
+			var old := "user://".path_join(f)
+			if f.begins_with("ghost_daily_") and old != path:
+				DirAccess.remove_absolute(old)
 
 
 func _apply_ghost() -> void:
