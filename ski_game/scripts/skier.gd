@@ -26,6 +26,7 @@ signal rail_switchup(count: int)
 
 enum St { GROUND, AIR, RAIL, RAGDOLL }
 
+const SnowWake := preload("res://scripts/snow_wake.gd")
 const G := 9.81
 const MASS := 80.0
 const MU_SNOW := 0.03
@@ -294,6 +295,7 @@ var ski_r: Node3D
 var boot_l: Node3D
 var boot_r: Node3D
 var m := {}
+var _wake: SnowWake
 var spray: GPUParticles3D
 var burst: GPUParticles3D
 
@@ -348,6 +350,9 @@ func step(dt: float) -> void:
 		_fence()
 	if not is_crashed:
 		_advance_pose(dt)
+	if grounded:
+		var scrape := skid + 0.4 * absf(butter)
+		_wake.sample(_t, pos, _ground_basis(), vel, lat_acc / MAX_LAT_ACC, scrape)
 	speed = vel.length()
 
 
@@ -1370,6 +1375,7 @@ func respawn(p: Vector3, new_yaw: float, spd: float, switch := false) -> void:
 	_rail_leave_side = 1.0
 	_pop_power = 0.0
 	spot = 0.0
+	_wake.clear()
 	spray.emitting = false
 	spray.position = Vector3(0, 0.05, -0.35)
 	ski_free = [false, false]
@@ -2173,6 +2179,7 @@ func _advance_secondary(delta: float) -> void:
 
 
 func update_visual(alpha := 1.0, delta := 1.0 / 60.0) -> void:
+	_wake.draw_at(_t)
 	render_focus = _previous_focus.lerp(focus(), alpha)
 	if is_crashed:
 		_visual_ragdoll(alpha)
@@ -2185,14 +2192,9 @@ func update_visual(alpha := 1.0, delta := 1.0 / 60.0) -> void:
 	body.transform = Transform3D.IDENTITY
 	_pose(delta)
 
-	var amt := 0.0
-	if state == St.GROUND and speed > 2.0:
-		amt = clampf(skid * 1.3 + absf(lat_acc) / 45.0 + absf(butter) * 0.4, 0.0, 1.0)
-		amt *= clampf(speed / 10.0, 0.2, 1.0)
-	elif state == St.RAIL:
-		amt = 0.12
-	spray.amount_ratio = amt
-	spray.emitting = amt > 0.03
+	# The general-purpose particle system still handles rails and ragdolls.
+	spray.amount_ratio = 0.12
+	spray.emitting = on_rail
 
 
 ## Project the previous bend direction (or the fallback pole) perpendicular to
@@ -3565,6 +3567,8 @@ func _build_model() -> void:
 	# decals on the snow ignore.
 	_set_layers(self)
 
+	_wake = SnowWake.new()
+	add_child(_wake)
 	spray = _make_particles(false)
 	add_child(spray)
 	spray.position = Vector3(0, 0.05, -0.35)
