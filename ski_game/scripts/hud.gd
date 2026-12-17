@@ -825,7 +825,7 @@ func _line_hint(s: Skier) -> bool:
 	return false
 
 
-func update_hints(s: Skier, elapsed: float, live: bool, delta: float) -> void:
+func update_hints(s: Skier, elapsed: float, live: bool, delta: float, jump_practice := false) -> void:
 	_feedback_left = maxf(_feedback_left - delta, 0.0)
 	if not hints_enabled or not live:
 		hint_panel.visible = false
@@ -863,6 +863,11 @@ func update_hints(s: Skier, elapsed: float, live: bool, delta: float) -> void:
 	elif _feedback_left > 0.0:
 		var title := "TECHNIQUE" if _feedback_result == "" else _feedback_result.to_upper() + " LANDING"
 		_hint(title, _feedback)
+	elif jump_practice:
+		if elapsed < 1.5:
+			_hint("HOLD YOUR LINE", "Stay straight. Hold Space / LT to charge your pop.")
+		else:
+			hint_panel.visible = false
 	elif elapsed < 3.5:
 		_hint("CARVE   ·   A / D   or   LEFT STICK", "Ease into turns to keep your speed." if _park
 				else "Aim between the poles. Keep the dot inside the gate.")
@@ -910,6 +915,15 @@ func _clear_popups() -> void:
 	_flash = 0.0
 
 
+func show_jump_result() -> void:
+	_clear_popups()
+	clear_hints()
+	pad.hide()
+	speed_label.hide()
+	unit_label.hide()
+	assist_label.hide()
+
+
 func show_title(on: bool, park: bool) -> void:
 	_park = park
 	title_box.visible = on
@@ -931,7 +945,7 @@ func show_title(on: bool, park: bool) -> void:
 	title_hint.text = "SPACE / A   DROP IN       TAB / LB / RB   CHANGE MODE"
 	var tips: Array
 	if park:
-		title_hint.text = "SPACE / A   DROP IN      R / Y   FIRST LINE PRACTICE      TAB / LB / RB   MODE"
+		title_hint.text = "SPACE / A   DROP IN     R / Y   FIRST LINE     J / X   JUMPS     TAB / LB / RB   MODE"
 		mode_desc.text = "Link tricks on S–XL jumps and rails. Bail and you lose the combo."
 		tips = ["CARVE", "A / D or left stick to steer your skis.",
 				"POP", "Hold Space / LT. Release at the lip of the jump.",

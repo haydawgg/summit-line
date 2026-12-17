@@ -76,6 +76,10 @@ var marker_pos := Vector3.ZERO
 var marker_yaw := 0.0
 var line_practice: bool:
 	get: return _line_end_z > 0.0
+var jumps := JumpSession.new()
+var jump_card: JumpCard
+var _practice: bool:
+	get: return line_practice or jumps.active
 var _line_end_z := 0.0
 var _park_setup := {}
 var spawn_i := DEFAULT_SPAWN
@@ -225,6 +229,8 @@ func _ready() -> void:
 	add_child(_side_cam)
 	hud = Hud.new()
 	add_child(hud)
+	jump_card = JumpCard.new()
+	jump_card.setup(hud, jumps)
 	hud.set_assist(ASSIST_NAMES[assist])
 	sfx = Sfx.new()
 	add_child(sfx)
@@ -348,6 +354,8 @@ func _setup_input() -> void:
 	_action("brake", [KEY_X])
 	_action("respawn", [KEY_R], [JOY_BUTTON_Y])
 	_action("marker", [KEY_T], [JOY_BUTTON_X])
+	_action("jump_session", [KEY_J], [JOY_BUTTON_X])
+	_action("jump_back", [KEY_ESCAPE], [JOY_BUTTON_B])
 	_action("spawn_slower", [KEY_BRACKETLEFT], [JOY_BUTTON_DPAD_LEFT])
 	_action("spawn_faster", [KEY_BRACKETRIGHT], [JOY_BUTTON_DPAD_RIGHT])
 	_action("stance", [KEY_Z], [JOY_BUTTON_DPAD_DOWN])
@@ -633,9 +641,12 @@ func _build_world(m: int) -> void:
 
 ## A short attempt borrows the Park world, not its markers or last-run slot.
 ## Keep the player's setup across retries, playback, and the return to title.
-func _prepare_line(end_z: float) -> void:
-	if mode == Mode.PARK and end_z > 0.0:
-		if not line_practice:
+func _prepare_line(end_z: float, jump_index: int) -> void:
+	var was_practice := _practice
+	jumps.reset(terrain, jump_index if mode == Mode.PARK and end_z <= 0.0 else -1)
+	jump_card.refresh(hud.hints_enabled)
+	if mode == Mode.PARK and (end_z > 0.0 or jumps.active):
+		if not was_practice:
 			_park_setup = {"speed": spawn_i, "switch": spawn_switch, "marker": has_marker,
 				"pos": marker_pos, "yaw": marker_yaw, "replay": last_replay, "jumps": jump_log}
 		_line_end_z = end_z
@@ -646,7 +657,7 @@ func _prepare_line(end_z: float) -> void:
 		marker_pos = Vector3.ZERO
 		marker_yaw = 0.0
 		last_replay = null
-	elif line_practice:
+	elif was_practice:
 		_line_end_z = 0.0
 		spawn_i = _park_setup.speed
 		spawn_switch = _park_setup.switch
@@ -669,17 +680,45 @@ func _prepare_line(end_z: float) -> void:
 	cam.first_line = line_practice
 
 
-func _retry_line() -> void:
-	_reset_run(FIRST_LINE_END_Z)
+func _preview_jump(index: int) -> void:
+	if not jumps.select(terrain, wrapi(index, 0, JumpSession.SIZES.size())):
+		return
+	jumps.picking = true
+	hud.title_box.hide()
+	var lip := terrain.course_point(jumps.ramp.lip)
+	var deck: float = jumps.ramp.t
+	var end := terrain.course_point(jumps.ramp.lip + deck)
+	cam.mode = ChaseCam.Mode.FIXED
+	cam.fixed_from = lip + Vector3(-8.0 - deck, 4.0 + deck * 0.25, -7.0)
+	cam.fixed_to = lip + Vector3(0, -0.5, -2.5)
+	cam.update_cam(0.0)
+	jump_card.preview(cam, lip, end)
+
+
+func _jump_menu(event: InputEvent) -> void:
+	if event.is_action_pressed("jump_back") or event.is_action_pressed("restart"):
+		jumps.picking = false
+		jump_card.hide()
+		_enter_title()
+	elif event.is_action_pressed("start"):
+		_retry_line(jumps.selected)
+	elif event.is_action_pressed("upper_left") or event.is_action_pressed("spawn_slower"):
+		_preview_jump(jumps.selected - 1)
+	elif event.is_action_pressed("upper_right") or event.is_action_pressed("spawn_faster"):
+		_preview_jump(jumps.selected + 1)
+
+
+func _retry_line(jump_index := -1) -> void:
+	_reset_run(FIRST_LINE_END_Z if jump_index < 0 else 0.0, jump_index)
 	_start_countdown()
 	_go()  # Standard Park launch, without waiting for the three beeps.
 	cam.snap()
 
 
-func _reset_run(line_end_z := 0.0) -> void:
+func _reset_run(line_end_z := 0.0, jump_index := -1) -> void:
 	cam.make_current()
 	_end_recording()
-	_prepare_line(line_end_z)
+	_prepare_line(line_end_z, jump_index)
 	_play = null
 	skier.physics_revision = Skier.PHYSICS_REVISION
 	skier.legacy_brake = false
@@ -775,12 +814,27 @@ func _go() -> void:
 		# The stance preview may face uphill. Live and replay starts both
 		# need the downhill travel heading, not the direction the skis face.
 		var switch := spawn_switch and mode == Mode.PARK
-		_start_args = [skier.pos, START_YAW, spd, switch, Replay.sample(skier)]
-		skier.respawn(skier.pos, START_YAW, spd, switch)
+		var pos := skier.pos
+		var yaw := START_YAW
+		if jumps.active:
+			pos = jumps.start(terrain)
+			yaw = jumps.heading(terrain, pos)
+			spd = JumpSession.SPEEDS[jumps.selected]
+		_start_args = [pos, yaw, spd, switch, Replay.sample(skier)]
+		skier.respawn(pos, yaw, spd, switch)
 	_begin_recording()
-	if not line_practice:
+	if jumps.active:
+		_show_jump()
+	elif not line_practice:
 		hud.countdown("GO" if mode == Mode.RACE else "DROP IN")
 	sfx.play("go", -4.0)
+
+
+func _show_jump() -> void:
+	hud.park_box.hide()
+	hud.progress_bg.hide()
+	skier.update_visual()
+	jump_card.refresh(hud.hints_enabled)
 
 
 # ---------------------------------------------------------------- replays --
@@ -794,6 +848,8 @@ func _begin_recording() -> void:
 		"date": Time.get_datetime_string_from_system()}
 	if line_practice:
 		_rec.header.first_line_end_z = _line_end_z
+	elif jumps.active:
+		_rec.header.jump_session = jumps.selected
 	_run_tick = 0
 
 
@@ -803,7 +859,7 @@ func _end_recording() -> void:
 		return
 	if _rec.length > 0:
 		last_replay = _rec
-		if line_practice and _record_path == "":
+		if _practice and _record_path == "":
 			# F5 can save this attempt explicitly. Keep last.replay intact.
 			_rec = null
 			return
@@ -830,7 +886,7 @@ func _run_event(name: String) -> void:
 				_preview_stance()
 		"assist":
 			skier.assist = (skier.assist + 1) % ASSIST_NAMES.size()
-			if not line_practice or _play == null:
+			if not _practice or _play == null:
 				assist = skier.assist
 			hud.set_assist(ASSIST_NAMES[skier.assist])
 			if _play == null:
@@ -843,13 +899,13 @@ func start_replay(r: Replay) -> void:
 	if int(h.mode) != mode:
 		mode = int(h.mode)
 		_build_world(mode)
-	_reset_run(float(h.get("first_line_end_z", 0.0)))
+	_reset_run(float(h.get("first_line_end_z", 0.0)), int(h.get("jump_session", -1)))
 	# Files from before the speed-check update omit the physics revision.
 	skier.physics_revision = int(h.get("physics", 1))
 	skier.legacy_brake = skier.physics_revision < 2
 	# Watching a saved practice attempt should not change the next retry's assist.
 	skier.assist = int(h.assist)
-	if not line_practice:
+	if not _practice:
 		assist = skier.assist
 	hud.set_assist(ASSIST_NAMES[skier.assist])
 	spawn_i = int(h.spawn_i)
@@ -873,6 +929,10 @@ func start_replay(r: Replay) -> void:
 	cam.mode = ChaseCam.Mode.CHASE
 	cam.frame_offset = 0.0
 	cam.snap()
+	if jumps.active:
+		jumps.playback = true
+		_show_jump()
+		return
 	hud.message("REPLAY   ·   C / L3  CHANGE VIEW", Color(0.6, 0.85, 1.0), 2.5)
 
 
@@ -887,12 +947,14 @@ func _frame_replay_side() -> void:
 
 
 func save_replay_copy() -> void:
-	var run := _rec if line_practice and _rec != null else last_replay
+	var run := _rec if _practice and _rec != null else last_replay
 	if run == null or run.length == 0:
 		hud.message("NO RUN TO SAVE", Color(1.0, 0.6, 0.5), 1.2)
 		return
 	var stamp := Time.get_datetime_string_from_system().replace(":", "-")
 	var prefix := "first_line" if line_practice else "run"
+	if jumps.active:
+		prefix = "jump_" + JumpSession.SIZES[jumps.selected]
 	var path := "%s/%s_%s.replay" % [REPLAY_DIR, prefix, stamp]
 	var err := run.save(path)
 	if err != OK:
@@ -925,15 +987,19 @@ func _finish() -> void:
 				course.gates.size(), top_speed, pace, improved, _play != null)
 	else:
 		_bank_combo()
-		if line_practice:
+		if _practice:
 			# End on the exact terminal input tick, not after the player has
 			# spent time looking at the results. Never update full-run records.
 			_end_recording()
 			_play = null
 			skier.assist = assist
 			hud.set_assist(ASSIST_NAMES[assist])
-			hud.show_park_finish(score, 0, false, best_trick, best_trick_pts, skier.is_crashed)
-			if not skier.is_crashed:
+			if jumps.active:
+				hud.show_jump_result()
+				jump_card.reveal(hud.hints_enabled)
+			else:
+				hud.show_park_finish(score, 0, false, best_trick, best_trick_pts, skier.is_crashed)
+			if not skier.is_crashed and (not jumps.active or jumps.outcome == "CLEAN"):
 				sfx.play("finish", -3.0)
 			orbit_t = 2.0
 			return
@@ -1033,6 +1099,10 @@ func _on_trick(info: Dictionary) -> void:
 			float(info.get("max_tilt", 0.0)), impact, res.clean])
 		if info.has("land_tilt"):
 			print("      land tilt=%.0f yaw=%.0f nose%s" % [info.land_tilt, info.land_yaw, "DOWN(over-rotated)" if info.pitch_sign < 0 else "UP(under-rotated)"])
+	if jumps.active:
+		if state == State.RACE and jumps.credit(info, res, _run_tick):
+			score = jumps.points
+		return
 	if String(res.name) == "" or state != State.RACE:
 		return
 	if mode == Mode.PARK:
@@ -1109,6 +1179,9 @@ func _on_jump_report(info: Dictionary) -> void:
 		else:
 			timing = float(info.lip_dist) / maxf(float(info.speed), 0.5)
 	info["timing"] = timing
+	if jumps.active and state == State.RACE:
+		jumps.touchdown(info, skier, _run_tick, race_time)
+		jump_card.queue_redraw()
 	# Spin release timing against the lip, in seconds: negative is early.
 	var spin_t := NAN
 	if not is_nan(lip) and info.has("spin_fire_z") and not is_nan(float(info.spin_fire_z)):
@@ -1119,7 +1192,7 @@ func _on_jump_report(info: Dictionary) -> void:
 	if jump_log.size() > 32:
 		jump_log.pop_front()
 	hud.set_jumps(jump_log)
-	if _play == null and not autopilot:
+	if _play == null and not autopilot and not jumps.active:
 		hud.jump_hint(info)
 	if _telemetry_print or autopilot:
 		print(format_jump(info))
@@ -1248,7 +1321,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if not _route_pad(event):
 			return
 	elif event.is_action_pressed("pause") or (state == State.TITLE and event.is_action_pressed("start")) \
-			or ((line_practice or (state == State.TITLE and mode == Mode.PARK)) and event.is_action_pressed("respawn")):
+			or ((_practice or (state == State.TITLE and mode == Mode.PARK)) and event.is_action_pressed("respawn")):
 		_using_pad = false
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_F11:
 		var fs := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
@@ -1256,12 +1329,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event.is_action_pressed("hints"):
 		hud.set_hints(not hud.hints_enabled)
+		jump_card.refresh(hud.hints_enabled)
 		if state != State.TITLE and not paused:
 			hud.message("HINTS " + ("ON" if hud.hints_enabled else "OFF"))
 		_save_config()
 		return
 	if event.is_action_pressed("overlay"):
 		hud.toggle_overlay()
+		if jumps.picking or (jumps.active and state == State.FINISHED):
+			hud.pad.hide()
 		return
 	if event.is_action_pressed("speed_blur"):
 		hud.blur_enabled = not hud.blur_enabled
@@ -1277,7 +1353,17 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("telemetry"):
 		hud.toggle_telemetry()
 		return
-	var line_review := line_practice and state == State.FINISHED and event.is_action_pressed("replay_view")
+	if jumps.picking:
+		_jump_menu(event)
+		return
+	if event.is_action_pressed("jump_session") and mode == Mode.PARK and not paused and not _switching:
+		if jumps.active:
+			_reset_run()
+			_enter_title()
+		if state == State.TITLE:
+			_preview_jump(jumps.selected)
+			return
+	var line_review := _practice and state == State.FINISHED and event.is_action_pressed("replay_view")
 	if event.is_action_pressed("replay_view") and not line_review:
 		if _play != null and _film == "" and _camview.is_empty():
 			if _side_cam.current:
@@ -1336,9 +1422,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		hud.show_pause(false)
 		_reset_run()
 		_enter_title()
-	elif line_practice and not paused:
+	elif _practice and not paused:
 		if event.is_action_pressed("respawn"):
-			_retry_line()
+			_retry_line(jumps.selected if jumps.active else -1)
 		# This is a fixed start. Marker, stance and speed belong to full Park.
 	elif paused or _play != null:
 		return  # A pause or replay ignores gameplay input.
@@ -1447,7 +1533,7 @@ func _process(delta: float) -> void:
 	hud.update_park(score, combo_t / COMBO_WINDOW, float(SPAWN_SPEEDS[spawn_i]) * 3.6, has_marker, spawn_switch)
 	hud.update_overlay(skier)
 	var live := (state == State.COUNTDOWN or state == State.RACE) and not autopilot and _play == null
-	hud.update_hints(skier, race_time, live, delta)
+	hud.update_hints(skier, race_time, live, delta, jumps.active)
 	sfx.update(skier)
 	_update_rumble(delta)
 	_automation()
@@ -1530,6 +1616,10 @@ func _read_controls(dt := SUBSTEP) -> void:
 func _race_logic(delta: float, previous: Vector3) -> void:
 	if state == State.RACE:
 		top_speed = maxf(top_speed, skier.speed * 3.6)
+	if jumps.active:
+		if state == State.RACE and jumps.complete(skier, race_time, _play != null):
+			_finish()
+		return
 	if line_practice:
 		# Let the crash play out briefly. Retry remains available throughout.
 		var bailed := skier.is_crashed and skier.rag_t >= 1.3

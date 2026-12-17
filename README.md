@@ -75,6 +75,18 @@ On the Park title screen, press **R** on keyboard or **Y** on gamepad for a shor
 
 Press **R / Y** to retry, **F6 / L3** on the results to watch the attempt, or **F5** to save a separate practice replay. **Backspace / Back** returns to the menu. Practice keeps your regular Park setup, best score, and last full-run replay separate.
 
+## Jump Sessions
+
+From the Park title, press **J / X** to pick a jump. Use the **arrow keys or D-pad left/right** to preview the takeoff and end of the deck on the S, M, L and XL kickers. **Space / A** starts a 32 m run-in; **Esc / B** cancels. No steering or landing correction is added. To pop, charge **after** dropping in, then release at the blue line.
+
+Each size has three goals: clear the deck with a clean landing, land a recognized grab (hold at least 0.25 s), and land a recognized 180° or larger spin or a flip. You can earn them on separate clean attempts. The result shows your pop timing, airtime, landing errors and a tip when hints are on. Best clean score and goals last until you quit the game.
+
+- **R / Y** retries the jump, including after a bail or during replay. **J / X** picks another size.
+- **F6 / L3** on the result replays it. **C / L3** switches camera. **F5** saves a separate practice replay.
+- **Backspace / Back** returns to the Park menu. Practice never replaces a normal run’s replay, marker or record. In full Park, X still sets a marker.
+
+Run the session checks with `godot --headless --path ski_game --script res://tests/jump_sessions.gd` after import.
+
 ## Project layout
 
 ```
