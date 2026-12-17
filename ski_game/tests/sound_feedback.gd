@@ -113,9 +113,87 @@ func _clean_contact() -> void:
 	_check(clip.get_length() < 0.25 and tail.x < 0.01 * attack.x, "Clean landing masked the runout")
 
 
+func _spin_air() -> void:
+	# A spin should be heard as air swishing past the body, faster spins
+	# brighter, and it must let go cleanly once the rotation stops.
+	var s := Skier.new()
+	s.speed = 14.0
+	s.state = Skier.St.AIR
+	var still := _rider_samples(s)
+	s._wy = 7.0
+	var spin := _rider_samples(s)
+	s._wy = 12.0
+	var fast := _rider_samples(s)
+	var calm := _power(still, 5000, 11025)
+	var turn := _power(spin, 5000, 11025)
+	_check(turn.x > calm.x * 1.8, "A 360-rate spin should be audible over the air")
+	_check(_power(fast, 5000, 11025).y / _power(fast, 5000, 11025).x > turn.y / turn.x * 1.2,
+			"A faster spin should swish brighter")
+	for i in spin.size():
+		if spin[i].x != spin[i].y:
+			_check(false, "Spin air should stay centred")
+			break
+	# Body broadside twice a turn: loudness should swell and fall.
+	var lo := INF
+	var hi := 0.0
+	for k in range(5000, 11025 - 441, 441):
+		var p := _power(spin, k + 1, k + 441).x
+		lo = minf(lo, p)
+		hi = maxf(hi, p)
+	_check(hi > lo * 2.0, "Spin swish should pulse with the rotation")
+	var fx := Sfx.new()
+	fx._noise.seed = 314159
+	var land := fx._render_rider(5000, s)
+	s._wy = 0.0
+	land.append_array(fx._render_rider(6025, s))
+	# ~0.2 s release, then exactly the same air as a rider who never spun.
+	_check(land.slice(10000) == still.slice(10000), "Spin swish lingered after the rotation stopped")
+	fx.free()
+	s.state = Skier.St.GROUND
+	s._wy = 12.0
+	_check(_rider_samples(s) == _rider_samples_ground_no_spin(s), "Spin swish on the snow")
+	s.free()
+
+
+func _rider_samples_ground_no_spin(s: Skier) -> PackedVector2Array:
+	var keep := s._wy
+	s._wy = 0.0
+	var out := _rider_samples(s)
+	s._wy = keep
+	return out
+
+
+func _takes() -> void:
+	var fx := Sfx.new()
+	var sounds := fx.build_sounds()
+	for name in ["gate", "land", "clean_land", "crash", "coil", "pump", "pop"]:
+		var takes: Array = sounds[name]
+		_check(takes.size() == Sfx.TAKES, name + " should have several takes")
+		for k in range(1, takes.size()):
+			if takes[k].data == takes[0].data:
+				_check(false, name + " takes are identical")
+				break
+		for w in takes:
+			var peak := 0.0
+			for i in int(w.data.size() / 2):
+				peak = maxf(peak, absf(float(w.data.decode_s16(i * 2)) / 32768.0))
+			_check(peak > 0.25 and peak < 0.9, name + " take is too quiet or near clipping")
+	var last := -1
+	for i in 200:
+		var k := fx.pick_take(Sfx.TAKES, last)
+		if k == last or k < 0 or k >= Sfx.TAKES:
+			_check(false, "Same take played twice in a row")
+			break
+		last = k
+	_check(fx.pick_take(1, 0) == 0, "Single-take sound should always play")
+	fx.free()
+
+
 func _initialize() -> void:
 	_clean_contact()
 	_rail_contact()
+	_spin_air()
+	_takes()
 	var straight := _render(0.0, 0.0)
 	var left := _render(24.0, 0.0)
 	var right := _render(-24.0, 0.0)
