@@ -1529,15 +1529,13 @@ func _tick(delta: float) -> void:
 	if _play != null and (state == State.RACE or state == State.FINISHED):
 		for e in _play.events_at(_run_tick):
 			_run_event(e)
-		if _run_tick >= _play.length:
-			if state == State.FINISHED:
-				# A complete recording ends at the finish line, but its
-				# results stay visible until the viewer chooses to leave.
-				_update_finish_camera(delta)
-			else:
-				_reset_run()
-				_enter_title()
-				hud.replay_notice("END OF REPLAY")
+		# A complete recording ends at the finish line, but its results stay
+		# visible until the viewer chooses to leave, and the skier coasts to a
+		# stop below them as in the live run.
+		if _run_tick >= _play.length and state != State.FINISHED:
+			_reset_run()
+			_enter_title()
+			hud.replay_notice("END OF REPLAY")
 			return
 	match state:
 		State.COUNTDOWN:
@@ -1557,7 +1555,12 @@ func _tick(delta: float) -> void:
 		race_time += delta
 	if state == State.RACE or state == State.FINISHED:
 		if _play != null:
-			_play.play(_run_tick, skier)
+			if _run_tick < _play.length:
+				_play.play(_run_tick, skier)
+			else:
+				# Nothing was recorded after the finish: coast hands-off
+				# rather than holding the last tuck, edge or grab forever.
+				Replay.release(skier)
 		else:
 			_read_controls(delta)
 			if _rec != null:

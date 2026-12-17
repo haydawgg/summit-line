@@ -34,6 +34,11 @@ static func apply(s: Skier, v: PackedFloat64Array, at := 0) -> void:
 	s.in_grab_r = v[at + 8] > 0.5
 
 
+## Neutral inputs: sticks centred, nothing held.
+static func release(s: Skier) -> void:
+	apply(s, PackedFloat64Array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]))
+
+
 ## Store this tick's inputs if they differ from the last stored sample.
 func record(tick: int, s: Skier) -> void:
 	var v := sample(s)
