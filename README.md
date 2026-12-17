@@ -21,12 +21,10 @@ A physics-driven alpine ski game made in **Godot 4.8**: a giant-slalom race and 
 
 ## Running it
 
-1. Download **Godot 4.8** (standard build) from <https://godotengine.org/download>. On Windows, extract `Godot_v4.8-stable_win64.exe` into an `engine/` folder next to this README.
-2. Double-click `Play Summit Line.bat`, or run:
-   ```
-   engine/Godot_v4.8-stable_win64.exe --path ski_game
-   ```
-   On any platform you can also open `ski_game/project.godot` in the Godot editor and press F5.
+1. Download **Godot 4.8** (standard build) from <https://godotengine.org/download>.
+2. **Windows:** Extract `Godot_v4.8-stable_win64.exe` into an `engine/` folder next to this README, then double-click `Play Summit Line.bat`.
+   **Linux/macOS:** With Godot on your PATH, run `./play-summit-line.sh` (or set `GODOT_BIN` to its executable).
+3. The launchers import the project before running it. The first launch takes longer; later launches reuse the import cache. You can also open `ski_game/project.godot` in the Godot editor and press F5. For a manual launch from source, run `godot --headless --path ski_game --import` before `godot --path ski_game`.
 
 A gamepad is recommended. The sticks are radially dead-zoned, softened near the centre and lightly smoothed, and keyboard keys ramp in the same way rather than snapping. Gamepad rumble follows edge grip, skids, rail balance, pops, pumps, landings and crashes, and the coil, pop and pump events have audio cues. Landing assist defaults to PRO (no air correction, tight landing tolerance); F4 / D-pad ↑ cycles through NORMAL and EASY as accessibility options.
 
@@ -54,6 +52,8 @@ A gamepad is recommended. The sticks are radially dead-zoned, softened near the 
 | | F11 | Fullscreen |
 
 For a spin, wind up with the right stick or Left/Right, then center it as you release Pop. Wind-up still builds gradually; your release no longer waits for the smoothing to catch up. A grab needs a quarter-second hold to count. Switching to another grab earns a distinct trick; regrabbing the same one adds held time, not another base award.
+
+On results, **F5** saves the run you just finished and **F6** watches the same run. During a run, F5 saves a copy through the last recorded tick without stopping you; F6 ends the run and plays those inputs back. Watching cannot change your records or next run's setup. Press **F6** again or **Backspace / Back** to leave playback.
 
 With live hints enabled (H / R3), the panel shows rail balance, grab timing, and what went wrong on a rough landing. Runs recorded with older physics still play back with their original handling and scoring.
 
@@ -111,6 +111,8 @@ engine/Godot_v4.8-stable_win64_console.exe --headless --path ski_game --script r
 The checks replay the first park jump at 60, 75 and 144 Hz against the same 240 Hz simulation, and verify that a recorded run (including a mid-run respawn event) saved to disk and played back matches the original state exactly. They also cover stick shaping (radial dead zone, response curve, frame-rate-independent smoothing), pop charging, spin-release timing (released near the lip, leaked early, and twisted when held through takeoff), pumping absorbed compressions and landings, graded landings (clean, sketchy stagger/combo break and edge catch), per-ski snow following (lip clearance, local-normal roll and independent ski heights), rail style (entry angle scrub and balance jolt, sideways-entry bail, approach anticipation, pretzel-out and switch-up re-lock), grab contact, kink rails, box and rail impacts, ragdoll ground contact along limbs, skis and poles, graphics presets, animation drivers, and that exactly one terrain detail level is drawn per tile with full detail under the skier.
 
 `race_pacing.gd` checks slanted gates, adjusted sectors, input toggles, full-run replay and retry isolation. Run it with `godot --headless --path ski_game --script res://tests/race_pacing.gd`.
+
+`replay_reliability.gd` checks the F5/F6 workflow for full Park and Race, replay isolation and the mode-loading lock. Use a temporary Godot user-data directory when running it (on Linux, for example, `XDG_DATA_HOME="$(mktemp -d)" godot --headless --path ski_game --script res://tests/replay_reliability.gd`).
 
 Targeted Godot headless test scripts in `ski_game/tests/`: `speed_check.gd`, `course_wayfinding.gd`, `camera_framing.gd`, `sound_feedback.gd`, and `hud_onboarding.gd`. Run each in the same way as `regression.gd`.
 

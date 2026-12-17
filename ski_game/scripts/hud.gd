@@ -279,6 +279,9 @@ var loading_label: Label
 var finish_box: PanelContainer
 var finish_vbox: VBoxContainer
 var pause_box: Control
+var _replay_notice: PanelContainer
+var _replay_notice_label: Label
+var _replay_notice_fade: Tween
 var pad: InputPad
 var telemetry: TelemetryPanel
 var _t := 0.0
@@ -443,6 +446,7 @@ func _ready() -> void:
 	_build_title()
 	_build_finish()
 	_build_pause()
+	_build_replay_notice()
 	set_hints(true)
 	race_box.visible = false
 	park_box.visible = false
@@ -615,6 +619,20 @@ func _build_pause() -> void:
 	v.add_child(pause_hints)
 	v.add_child(_label("ESC / START   resume        BACKSPACE / BACK   menu        Q   quit", 22, font_bold, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
 	pause_box.visible = false
+
+
+func _build_replay_notice() -> void:
+	_replay_notice = PanelContainer.new()
+	_replay_notice.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_place(_replay_notice, Control.PRESET_CENTER_TOP, -230, 28, 230, 82)
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color("0e2134f5")
+	style.set_corner_radius_all(12)
+	_replay_notice.add_theme_stylebox_override("panel", style)
+	_replay_notice_label = _label("", 22, font_bold, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	_replay_notice.add_child(_replay_notice_label)
+	add_child(_replay_notice)
+	_replay_notice.hide()
 
 
 func _build_hints() -> void:
@@ -915,6 +933,14 @@ func _clear_popups() -> void:
 	_flash = 0.0
 
 
+func clear_run_feedback() -> void:
+	hide_finish()
+	hide_replay_notice()
+	_clear_popups()
+	clear_hints()
+	combo(0, 0)
+
+
 func show_jump_result() -> void:
 	_clear_popups()
 	clear_hints()
@@ -1073,14 +1099,35 @@ func toggle_overlay() -> void:
 
 
 func message(text: String, col := Color.WHITE, dur := 1.6) -> void:
-	# A replay-save confirmation belongs above, not behind, the results panel.
-	msg_label.anchor_top = 0.13 if line_practice and finish_box.visible else 0.24
-	msg_label.anchor_bottom = msg_label.anchor_top
 	msg_label.text = text
 	msg_label.label_settings.font_color = col
 	msg_t = dur
 	_msg_dur = dur
 	msg_label.modulate = Color(1, 1, 1, 1)
+
+
+## Confirm the copied run above result and pause panels, not underneath.
+func replay_notice(text: String, ok := true) -> void:
+	hide_replay_notice()
+	var top := 150.0 if not finish_box.visible and not pause_box.visible \
+			and (race_box.visible or park_box.visible) else 28.0
+	_replay_notice.offset_top = top
+	_replay_notice.offset_bottom = top + 54.0
+	_replay_notice_label.text = text
+	_replay_notice_label.label_settings.font_color = RacePanel.ICE if ok else RacePanel.CORAL
+	_replay_notice.modulate.a = 1.0
+	_replay_notice.show()
+	_replay_notice_fade = create_tween()
+	_replay_notice_fade.tween_interval(1.65)
+	_replay_notice_fade.tween_property(_replay_notice, "modulate:a", 0.0, 0.25)
+	_replay_notice_fade.tween_callback(_replay_notice.hide)
+
+
+func hide_replay_notice() -> void:
+	if _replay_notice_fade != null:
+		_replay_notice_fade.kill()
+		_replay_notice_fade = null
+	_replay_notice.hide()
 
 
 func countdown(text: String) -> void:
@@ -1175,6 +1222,7 @@ func show_finish(run: float, penalty: float, bonus: float, final_t: float, best:
 	elif improved:
 		retry = "A / SPACE  race your new pace"
 	finish_vbox.add_child(_label(retry, 20, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
+	_replay_actions(replay)
 	finish_box.visible = true
 
 
@@ -1185,9 +1233,10 @@ func _sector_cell(grid: GridContainer, value: String, tint: Color) -> void:
 	grid.add_child(cell)
 
 
-func show_park_finish(score: int, best: int, record: bool, best_trick: String, best_pts: int, bailed := false) -> void:
+func show_park_finish(score: int, best: int, record: bool, best_trick: String, best_pts: int,
+		bailed := false, replay := false) -> void:
 	_clear_finish()
-	var heading := "PARK RUN"
+	var heading := "PARK REPLAY" if replay else "PARK RUN"
 	if line_practice:
 		heading = "FIRST LINE   ·   " + ("BAILED" if bailed else "PRACTICE")
 		combo(0, 0)
@@ -1213,8 +1262,15 @@ func show_park_finish(score: int, best: int, record: bool, best_trick: String, b
 		finish_vbox.add_child(_label("R / Y   RETRY       F6 / L3   REPLAY", 22, font_black, ACCENT, HORIZONTAL_ALIGNMENT_CENTER))
 		finish_vbox.add_child(_label("F5   Save attempt      Backspace / Back   Menu", 18, font_bold, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
 	else:
-		finish_vbox.add_child(_label("A / SPACE  ride again", 20, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
+		var retry := "F6   back to title" if replay else "A / SPACE  ride again"
+		finish_vbox.add_child(_label(retry, 20, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
+		_replay_actions(replay)
 	finish_box.visible = true
+
+
+func _replay_actions(replay: bool) -> void:
+	var keys := "F5   Save copy" if replay else "F5   Save replay        F6   Watch replay"
+	finish_vbox.add_child(_label(keys, 18, font_bold, RacePanel.ICE, HORIZONTAL_ALIGNMENT_CENTER))
 
 
 func hide_finish() -> void:

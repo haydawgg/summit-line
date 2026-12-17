@@ -250,6 +250,7 @@ func _test_input_shaping() -> void:
 ## A park stance selected before the drop applies immediately, survives the
 ## first tick and replays from the same downhill heading.
 func _test_park_stance() -> void:
+	game.jump_log.clear()  # Compare this run's telemetry, not earlier test jumps.
 	var stance := InputEventKey.new()
 	stance.physical_keycode = KEY_Z
 	stance.pressed = true
