@@ -1,3 +1,4 @@
+class_name SummitGame
 extends Node3D
 ## Summit Line — world setup, modes (giant slalom / freestyle park), twin-stick
 ## input, trick scoring, HUD, audio, and an automation mode for screenshots.
@@ -11,13 +12,30 @@ const MISS_PENALTY := 2.0
 const SUBSTEP := 1.0 / 240.0
 const SAVE_PATH := "user://summit_line.cfg"
 const COMBO_WINDOW := 2.6
+# Park scoring rules. Revision 2: exact repeats inside one combo are worth
+# REPEAT_DECAY of the previous take, the multiplier stops at COMBO_MULT_CAP,
+# and butters must be ridden, not spun on the spot. Older replays keep 1.
+const SCORING_REVISION := 2
+const REPEAT_DECAY := 0.5
+const COMBO_MULT_CAP := 10
 const FIRST_LINE_END_Z := 274.0  # Past the M knuckle; wait for snow contact.
 const DEFAULT_SPAWN := 2
 const SPAWN_SPEEDS := [0.0, 4.0, 8.0, 12.0, 16.0]
 const ASSIST_NAMES := ["PRO", "NORMAL", "EASY"]
 const QUALITY_NAMES := ["LOW", "MEDIUM", "HIGH"]
+const UI_SCALES := [0.9, 1.0, 1.15, 1.3]
+const RUMBLE_LEVELS := [0.0, 0.5, 1.0]
+const RUMBLE_NAMES := ["OFF", "LOW", "FULL"]
+const VOLUME_STEPS := 10
 const REPLAY_DIR := "user://replays"
 const LAST_REPLAY := "user://replays/last.replay"
+## Saved copies (F5 / SAVE REPLAY) beyond this many are pruned, oldest first.
+const MAX_SAVED_REPLAYS := 100
+## Best Race run as a ghost track, tied to the course and physics revision.
+const GHOST_PATH := "user://ghost_%s.bin" % RacePace.SAVE_KEY
+## Race layouts. Classic is the original gate seed; Daily reseeds the gates
+## every day and keeps its own best time, pace and ghost for that day only.
+const CLASSIC_SEED := 2026
 # Stick shaping: radial dead zone, a soft response curve around centre, and
 # light frame-rate-independent smoothing. Keyboard keys get the same ramp.
 const STICK_DEAD_LEG := 0.12
@@ -37,6 +55,7 @@ var skier: Skier
 var cam: ChaseCam
 var _side_cam: Camera3D
 var trails: SkiTrails
+var ghost: RaceGhost
 var course: Course
 var hud: Hud
 var sfx: Sfx
@@ -74,6 +93,8 @@ var score := 0
 var combo_pts := 0
 var combo_n := 0
 var combo_t := 0.0
+var scoring_revision := SCORING_REVISION
+var _combo_seen := {}
 var best_trick := ""
 var best_trick_pts := 0
 var has_marker := false
@@ -82,6 +103,7 @@ var marker_yaw := 0.0
 var line_practice: bool:
 	get: return _line_end_z > 0.0
 var jumps := JumpSession.new()
+var progress := Progress.new()
 var jump_card: JumpCard
 var _practice: bool:
 	get: return line_practice or jumps.active
@@ -91,6 +113,14 @@ var spawn_i := DEFAULT_SPAWN
 var spawn_switch := false
 var assist := 0
 var quality := 2
+# Device settings: persisted, never part of a replay.
+var fullscreen := false
+var ui_scale_i := 1
+var rumble_i := 2
+var volumes := {"master": 10, "effects": 10, "music": 5}
+var ghost_on := true
+var daily := false
+var course_seed := CLASSIC_SEED
 var _switching := false
 
 # automation (screenshots / tests)
@@ -101,30 +131,7 @@ var auto_trick := {}
 var auto_spin_dist := 0.6   # let go of the wind-up this far before the lip
 var auto_pop_dist := 0.4    # release the pop this far before the lip
 var _spin_dist_set := false # true when --spindist overrides the automatic release
-var _auto_R0 := Basis()     # takeoff body orientation for the air reference tracker
-var _auto_ref_ready := false
-var _auto_ref_q: Array[Quaternion] = []
-var _auto_ref_wb: Array[Vector3] = []
-const AUTO_T_NOM := 2.4     # nominal park kicker air time
-const AUTO_GY := 0.028      # ground carve yaw carried into the park kicker takeoff
-const AUTO_TRACK_KP := 2.6  # attitude error -> desired rate (1/s)
-const AUTO_TRACK_KL := 4.0  # momentum error -> torque gain (1/s), clamped by stick torque
-# Takeoff body rates (rad/s, before the neutral slope-matching rotation) and
-# tuck/spot/stick schedules (tuck, right-x, right-y, left-y) optimised for the
-# park kicker flight so the flight needs only small real-authority corrections.
-# They use the rider's real inertia changes (tuck/spot) and stick torques.
-const AUTO_CORK_W := Vector3(-1.676, -5.099, -0.295)
-const AUTO_CORK_SEGS := [
-	[0.79, 0.0, 0.0, 0.0], [0.51, 0.0, 0.0, 0.0], [0.42, 0.0, 0.0, 0.0],
-	[0.15, 0.0, 0.0, 0.0], [0.13, 0.0, 0.0, 0.0], [0.20, 0.0, 0.0, 0.0]]
-const AUTO_RODEO_W := Vector3(-3.115, -4.053, -0.203)
-const AUTO_RODEO_SEGS := [
-	[0.37, -0.64, 0.90, -0.74], [0.01, -0.62, 0.22, -0.57],
-	[0.04, 0.69, 0.88, 0.24], [0.04, -0.01, 0.80, 0.08]]
-const AUTO_MISTY_W := Vector3(2.751, -4.145, -0.426)
-const AUTO_MISTY_SEGS := [
-	[0.31, -0.78, -0.87, -0.03], [0.02, -0.32, -0.00, 0.46],
-	[0.04, 0.66, -0.43, 0.13], [0.19, 0.70, -0.64, -0.20]]
+var pilot := Autopilot.new(self)  # see autopilot.gd
 var shots: Array = []
 var shot_prefix := "user://shot"
 var shot_idx := 0
@@ -216,8 +223,7 @@ func _ready() -> void:
 	skier.rail_switchup.connect(_on_rail_switchup)
 	skier.took_off.connect(func():
 		if autopilot:
-			_auto_R0 = skier.body_basis
-			_auto_ref_ready = false
+			pilot.on_takeoff()
 			var v := skier.vel
 			print("TAKEOFF t=%.2f z=%.1f v=%.1f angle=%.1f deg" % [game_t, skier.pos.z, v.length(), rad_to_deg(atan2(v.y, Vector2(v.x, v.z).length()))]))
 	skier.assist = assist
@@ -239,19 +245,27 @@ func _ready() -> void:
 	add_child(hud)
 	jump_card = JumpCard.new()
 	jump_card.setup(hud, jumps)
+	hud.menus.chosen.connect(_on_menu)
+	ghost = RaceGhost.new()
+	add_child(ghost)
+	hud.menus.setting.connect(_on_setting)
 	hud.set_assist(ASSIST_NAMES[assist])
 	sfx = Sfx.new()
 	add_child(sfx)
+	add_child(Music.new())  # after Sfx, which creates the Music bus
 
 	if _telemetry_print:
 		hud.toggle_telemetry()
 	_build_world(mode)
 	_load_best()
+	ghost.load_from(GHOST_PATH)
 	if FileAccess.file_exists(LAST_REPLAY):
 		last_replay = Replay.load_file(LAST_REPLAY)
 	if _quality_override >= 0:
 		quality = _quality_override
 	_apply_quality()
+	_apply_display()
+	_apply_audio()
 	_reset_run()
 	_enter_title()
 	if autopilot:
@@ -380,7 +394,13 @@ func _setup_input() -> void:
 	_action("start", [KEY_SPACE, KEY_ENTER], [JOY_BUTTON_A, JOY_BUTTON_START])
 	_action("mode_switch", [KEY_LEFT, KEY_RIGHT, KEY_TAB], [JOY_BUTTON_DPAD_LEFT, JOY_BUTTON_DPAD_RIGHT, JOY_BUTTON_LEFT_SHOULDER, JOY_BUTTON_RIGHT_SHOULDER])
 	_action("pause", [KEY_ESCAPE], [JOY_BUTTON_START])
-	_action("quit", [KEY_Q])
+	# Godot's menu navigation has the D-pad but no controller confirm/back.
+	for pair in [["ui_accept", JOY_BUTTON_A], ["ui_cancel", JOY_BUTTON_B]]:
+		var e := InputEventJoypadButton.new()
+		e.device = -1
+		e.button_index = pair[1]
+		if not InputMap.action_has_event(pair[0], e):
+			InputMap.action_add_event(pair[0], e)
 
 
 func _action(name: String, keys: Array, buttons: Array = []) -> void:
@@ -632,8 +652,10 @@ func _build_world(m: int) -> void:
 	world.add_child(forest)
 	forest.build(terrain, tree_mat)
 	course = Course.new()
+	course.gate_seed = course_seed
 	world.add_child(course)
 	course.build(terrain)
+	hud.race_gates = course.gates.size()
 	trails = SkiTrails.new()
 	trails.material = trail_mat
 	world.add_child(trails)
@@ -744,23 +766,22 @@ func _reset_run(line_end_z := 0.0, jump_index := -1, keep_marker := false) -> vo
 	gates_missed = 0
 	if mode == Mode.RACE:
 		pace.begin(course.gates.size())
+	ghost.begin_take()
+	ghost.hide()
 	respawn_t = -1.0
 	orbit_t = -1.0
 	top_speed = 0.0
 	score = 0
-	combo_pts = 0
-	combo_n = 0
-	combo_t = 0.0
+	scoring_revision = SCORING_REVISION
+	skier.butter_min_speed = Skier.BUTTER_MIN_SPEED
+	_clear_combo()
 	best_trick = ""
 	best_trick_pts = 0
 	checkpoint_z = START_Z
 	_start_args = []
 	_shaped_l = Vector2.ZERO
 	_shaped_r = Vector2.ZERO
-	_auto_R0 = Basis()
-	_auto_ref_ready = false
-	_auto_ref_q.clear()
-	_auto_ref_wb.clear()
+	pilot.reset()
 	_rumble_pw = 0.0
 	_rumble_ps = 0.0
 	_rumble_pt = 0.0
@@ -770,6 +791,227 @@ func _reset_run(line_end_z := 0.0, jump_index := -1, keep_marker := false) -> vo
 	trails.clear_all()
 	hud.clear_run_feedback()
 	hud.set_mode(mode == Mode.PARK)
+
+
+## F6, L3 on a practice result, and the pause menu all watch the same run.
+func _watch_replay() -> void:
+	if _play != null:
+		_reset_run()
+		_enter_title()
+		return
+	var run := _replay_candidate()
+	if run != null and run.length > 0:
+		# Watching a live run ends it; saving a copy does not.
+		_end_recording()
+		start_replay(run)
+	else:
+		hud.replay_notice("NO REPLAY YET", false)
+
+
+func _on_menu(id: String) -> void:
+	match id:
+		"resume":
+			_set_paused(false)
+		"watch":
+			_watch_replay()
+		"save":
+			save_replay_copy()
+		"settings":
+			hud.menus.open_settings(_settings_values())
+		"back":
+			hud.menus.back()
+		"challenges":
+			hud.menus.open_info("CHALLENGES  %d / %d" % [progress.completed(), Progress.CHALLENGES.size()],
+					progress.challenge_lines())
+		"stats":
+			hud.menus.open_info("LIFETIME STATS", progress.stat_lines())
+		"title":
+			_reset_run()
+			_enter_title()
+		"quit":
+			hud.menus.ask_quit()
+		"quit_no":
+			hud.menus.close_confirm()
+		"quit_yes":
+			_end_recording()
+			_flush_replay_save()
+			get_tree().quit()
+
+
+## Stats, challenges and saved goals come only from the player's own live runs.
+func _counts() -> bool:
+	return _play == null and not autopilot
+
+
+func _announce(titles: Array[String]) -> void:
+	if titles.is_empty():
+		return
+	hud.replay_notice("CHALLENGE COMPLETE  ·  " + "  ·  ".join(titles).to_upper())
+	# Chime just after the landing or finish sound instead of on top of it.
+	get_tree().create_timer(0.4).timeout.connect(func() -> void: sfx.play("bonus", -4.0, 1.2))
+
+
+## Mid-run completions are saved straight away; finishes save anyway.
+func _announce_and_save(titles: Array[String]) -> void:
+	_announce(titles)
+	if not titles.is_empty():
+		_save_config()
+
+
+func _settings_values() -> Dictionary:
+	var on_off := func(on: bool) -> String: return "ON" if on else "OFF"
+	return {
+		"quality": QUALITY_NAMES[quality],
+		"fullscreen": "FULLSCREEN" if fullscreen else "WINDOWED",
+		"ui_scale": "%d%%" % roundi(UI_SCALES[ui_scale_i] * 100.0),
+		"blur": on_off.call(hud.blur_enabled),
+		"hints": on_off.call(hud.hints_enabled),
+		"overlay": on_off.call(hud._pad_on),
+		"telemetry": on_off.call(hud.telemetry.visible),
+		"assist": ASSIST_NAMES[skier.assist if _play != null else assist],
+		"ghost": on_off.call(ghost_on),
+		"rumble": RUMBLE_NAMES[rumble_i],
+		"master": "%d%%" % (volumes.master * 100 / VOLUME_STEPS),
+		"effects": "%d%%" % (volumes.effects * 100 / VOLUME_STEPS),
+		"music": "%d%%" % (volumes.music * 100 / VOLUME_STEPS),
+	}
+
+
+## One settings line changed. Toggles flip either way; levels step and stop.
+func _on_setting(id: String, dir: int) -> void:
+	match id:
+		"quality":
+			quality = wrapi(quality + dir, 0, QUALITY_NAMES.size())
+			_apply_quality()
+		"fullscreen":
+			fullscreen = not fullscreen
+			_apply_display()
+		"ui_scale":
+			ui_scale_i = clampi(ui_scale_i + dir, 0, UI_SCALES.size() - 1)
+			_apply_display()
+		"blur":
+			hud.blur_enabled = not hud.blur_enabled
+		"hints":
+			hud.set_hints(not hud.hints_enabled)
+			jump_card.refresh(hud.hints_enabled)
+		"overlay":
+			hud.toggle_overlay()
+			if jumps.picking or (jumps.active and state == State.FINISHED):
+				hud.pad.hide()
+		"telemetry":
+			hud.toggle_telemetry()
+		"assist":
+			_cycle_assist()
+		"ghost":
+			ghost_on = not ghost_on
+			_apply_ghost()
+		"rumble":
+			rumble_i = clampi(rumble_i + dir, 0, RUMBLE_LEVELS.size() - 1)
+			if rumble_i == 0:
+				_stop_rumble()
+		"master", "effects", "music":
+			volumes[id] = clampi(int(volumes[id]) + dir, 0, VOLUME_STEPS)
+			sfx.set_volume(id, float(volumes[id]) / VOLUME_STEPS)
+	_save_config()
+	hud.menus.refresh_settings(_settings_values())
+
+
+func _apply_display() -> void:
+	get_tree().root.content_scale_factor = UI_SCALES[ui_scale_i]
+	if DisplayServer.get_name() == "headless":
+		return
+	var mode := DisplayServer.WINDOW_MODE_FULLSCREEN if fullscreen else DisplayServer.WINDOW_MODE_WINDOWED
+	if DisplayServer.window_get_mode() != mode:
+		DisplayServer.window_set_mode(mode)
+
+
+func _daily_seed() -> int:
+	var d := Time.get_date_dict_from_system()
+	return int(d.year) * 10000 + int(d.month) * 100 + int(d.day)
+
+
+func _ghost_path() -> String:
+	return GHOST_PATH if not daily else "user://ghost_daily_%d_%s.bin" % [course_seed, RacePace.SAVE_KEY]
+
+
+## Swap the Race gates (not the mountain) and load that layout's records.
+func _set_daily(on: bool) -> void:
+	daily = on
+	_rebuild_course(_daily_seed() if daily else CLASSIC_SEED)
+	_load_layout_records()
+	hud.race_course = "DAILY %s" % Time.get_date_string_from_system() if daily else "CLASSIC"
+	_reset_run()
+	_enter_title()
+
+
+func _rebuild_course(layout: int) -> void:
+	course_seed = layout
+	if mode != Mode.RACE:
+		return
+	course.queue_free()
+	course = Course.new()
+	course.gate_seed = layout
+	world.add_child(course)
+	course.build(terrain)
+	hud.race_gates = course.gates.size()
+
+
+func _load_layout_records() -> void:
+	var cf := ConfigFile.new()
+	cf.load(SAVE_PATH)
+	if daily:
+		var same_day: bool = int(cf.get_value("daily", "seed", 0)) == course_seed
+		best_time = float(cf.get_value("daily", "best", -1.0)) if same_day else -1.0
+		pace.load_best(cf.get_value("daily", RacePace.SAVE_KEY, PackedFloat64Array()) if same_day else null)
+	else:
+		best_time = cf.get_value("race", "best", -1.0)
+		pace.load_best(cf.get_value("race", RacePace.SAVE_KEY, PackedFloat64Array()))
+	ghost.load_from(_ghost_path())
+
+
+func _save_ghost() -> void:
+	var path := _ghost_path()
+	if ghost.save(path) != OK:
+		push_error("Could not save the race ghost")
+		return
+	if daily:
+		# Only today's Daily ghost is ever raced; drop earlier days'.
+		for f in DirAccess.get_files_at("user://"):
+			var old := "user://".path_join(f)
+			if f.begins_with("ghost_daily_") and old != path:
+				DirAccess.remove_absolute(old)
+
+
+func _apply_ghost() -> void:
+	if not ghost_on:
+		ghost.hide()
+
+
+func _apply_audio() -> void:
+	for group in volumes:
+		sfx.set_volume(group, float(volumes[group]) / VOLUME_STEPS)
+
+
+## Landing assist from F4, the D-pad or settings. During a run it is a
+## recorded event, so a replay repeats the change on the same tick.
+func _cycle_assist() -> void:
+	if _play != null:
+		return
+	if state == State.RACE or state == State.FINISHED:
+		_run_event("assist")
+	else:
+		assist = (assist + 1) % ASSIST_NAMES.size()
+		skier.assist = assist
+		hud.set_assist(ASSIST_NAMES[assist])
+		_save_config()
+
+
+## Show the pointer wherever there is something to click; hide it while riding.
+func _update_mouse() -> void:
+	var riding := state == State.RACE and not paused and not hud.menus.is_open() and _play == null
+	var want := Input.MOUSE_MODE_HIDDEN if riding else Input.MOUSE_MODE_VISIBLE
+	if Input.mouse_mode != want:
+		Input.mouse_mode = want
 
 
 func _set_paused(on: bool) -> void:
@@ -872,11 +1114,15 @@ func _show_jump() -> void:
 
 func _begin_recording() -> void:
 	_rec = Replay.new()
-	_rec.header = {"physics": skier.physics_revision, "mode": mode, "assist": assist,
+	_rec.header = {"physics": skier.physics_revision, "scoring": scoring_revision, "course_seed": course_seed,
+		"mode": mode, "assist": assist,
 		"spawn_i": spawn_i, "spawn_switch": spawn_switch,
 		"start": _start_args, "checkpoint_z": checkpoint_z, "next_gate": next_gate,
 		"has_marker": has_marker, "marker_pos": marker_pos, "marker_yaw": marker_yaw,
-		"date": Time.get_datetime_string_from_system()}
+		"date": Time.get_datetime_string_from_system(),
+		# Informational only: physics/scoring revisions decide compatibility.
+		"game_version": str(ProjectSettings.get_setting("application/config/version", "")),
+		"engine": Engine.get_version_info().string, "platform": OS.get_name()}
 	if line_practice:
 		_rec.header.first_line_end_z = _line_end_z
 	elif jumps.active:
@@ -953,17 +1199,25 @@ func start_replay(r: Replay) -> void:
 
 func _begin_playback(r: Replay) -> void:
 	var h := r.header
+	var layout := int(h.get("course_seed", CLASSIC_SEED))
+	var player_seed := course_seed
+	if mode == Mode.RACE and layout != course_seed:
+		_rebuild_course(layout)
 	_reset_run(float(h.get("first_line_end_z", 0.0)), int(h.get("jump_session", -1)), true)
 	# These are working state for recorded respawns, markers and view options,
 	# never defaults for the next player-controlled run.
 	_replay_setup = {"speed": spawn_i, "switch": spawn_switch, "marker": has_marker,
 		"pos": marker_pos, "yaw": marker_yaw, "jumps": jump_log,
-		"hints": hud.hints_enabled, "blur": hud.blur_enabled, "quality": quality}
+		"hints": hud.hints_enabled, "blur": hud.blur_enabled, "quality": quality,
+		"seed": player_seed}
 	jump_log = []
 	hud.set_jumps(jump_log)
 	# Files from before the speed-check update omit the physics revision.
 	skier.physics_revision = int(h.get("physics", 1))
 	skier.legacy_brake = skier.physics_revision < 2
+	# Recordings from before the scoring revision keep their original scores.
+	scoring_revision = int(h.get("scoring", 1))
+	skier.butter_min_speed = Skier.BUTTER_MIN_SPEED if scoring_revision >= 2 else 0.0
 	skier.assist = int(h.assist)
 	hud.set_assist(ASSIST_NAMES[skier.assist])
 	spawn_i = int(h.spawn_i)
@@ -1011,6 +1265,8 @@ func _restore_replay_setup() -> void:
 	if quality != _replay_setup.quality:
 		quality = _replay_setup.quality
 		_apply_quality()
+	if mode == Mode.RACE and int(_replay_setup.get("seed", course_seed)) != course_seed:
+		_rebuild_course(int(_replay_setup.seed))
 	_replay_setup.clear()
 
 
@@ -1049,6 +1305,21 @@ func save_replay_copy() -> void:
 		return
 	hud.replay_notice("REPLAY SAVED  ·  " + prefix.replace("_", " ").to_upper())
 	print("saved replay ", ProjectSettings.globalize_path(path))
+	_prune_replays()
+
+
+## Keep the newest saved copies. last.replay is never touched.
+func _prune_replays(keep := MAX_SAVED_REPLAYS) -> void:
+	var copies: Array = []
+	for f in DirAccess.get_files_at(REPLAY_DIR):
+		var path := REPLAY_DIR.path_join(f)
+		if f.ends_with(".replay") and path != LAST_REPLAY:
+			copies.append([FileAccess.get_modified_time(path), f, path])
+	if copies.size() <= keep:
+		return
+	copies.sort()  # oldest first; same-second saves fall back to the name
+	for i in copies.size() - keep:
+		DirAccess.remove_absolute(copies[i][2])
 
 
 func _finish() -> void:
@@ -1067,7 +1338,12 @@ func _finish() -> void:
 		var prev_best := best_time
 		if record:
 			best_time = final_t
-		if record or improved:
+			# The ghost is your course record, not a pieced-together pace.
+			ghost.keep_take()
+			_save_ghost.call_deferred()  # No disk I/O on the finish tick.
+		if _counts():
+			_announce(progress.on_race_finish(gates_passed, course.gates.size(), bonus))
+		if record or improved or _counts():
 			_save_config()
 		hud.show_finish(race_time, penalty, bonus, final_t, prev_best, record, gates_passed,
 				course.gates.size(), top_speed, pace, improved, _play != null)
@@ -1092,6 +1368,9 @@ func _finish() -> void:
 		var prev := best_score
 		if record:
 			best_score = score
+		if _counts():
+			_announce(progress.on_park_finish(score))
+		if record or _counts():
 			_save_config()
 		hud.show_park_finish(score, prev, record, best_trick, best_trick_pts, false, _play != null)
 	_end_recording(true)
@@ -1152,26 +1431,47 @@ func _set_marker() -> void:
 func _bank_combo() -> void:
 	if combo_n == 0:
 		return
-	var total := combo_pts * combo_n
+	var total := combo_pts * _combo_mult()
 	score += total
+	if _counts():
+		_announce_and_save(progress.on_combo(combo_n, total))
 	if combo_n > 1:
-		hud.message("COMBO ×%d   +%s" % [combo_n, Hud.fmt_int(total)], Color(1.0, 0.85, 0.3), 1.6)
+		hud.message("COMBO ×%d   +%s" % [_combo_mult(), Hud.fmt_int(total)], Color(1.0, 0.85, 0.3), 1.6)
 		if not (line_practice and state == State.FINISHED):
 			sfx.play("bonus", -4.0, 0.9)
+	_clear_combo()
+
+
+func _combo_mult() -> int:
+	return combo_n if scoring_revision < 2 else mini(combo_n, COMBO_MULT_CAP)
+
+
+func _clear_combo() -> void:
 	combo_pts = 0
 	combo_n = 0
 	combo_t = 0.0
+	_combo_seen.clear()
+
+
+## Points for this trick inside the current combo: an exact repeat is worth
+## less each time, so one cheap trick can't be chained for unlimited score.
+func _combo_points(name: String, points: int) -> int:
+	if scoring_revision < 2:
+		return points
+	var repeats: int = _combo_seen.get(name, 0)
+	_combo_seen[name] = repeats + 1
+	return int(points * pow(REPEAT_DECAY, repeats))
 
 
 func _on_crash() -> void:
 	respawn_t = -1.0
+	if _counts():
+		progress.on_crash()
 	if combo_n > 0:
 		hud.message("BAILED — COMBO LOST", Color(1.0, 0.5, 0.45), 1.8)
 	else:
 		hud.message("BAILED", Color(1.0, 0.5, 0.45), 1.8)
-	combo_pts = 0
-	combo_n = 0
-	combo_t = 0.0
+	_clear_combo()
 	hud.combo(0, 0)
 	sfx.play("crash", 0.0)
 	cam.add_trauma(0.8)
@@ -1206,6 +1506,8 @@ func _on_trick(info: Dictionary) -> void:
 			float(info.get("max_tilt", 0.0)), impact, res.clean])
 		if info.has("land_tilt"):
 			print("      land tilt=%.0f yaw=%.0f nose%s" % [info.land_tilt, info.land_yaw, "DOWN(over-rotated)" if info.pitch_sign < 0 else "UP(under-rotated)"])
+	if _counts() and state == State.RACE and String(res.name) != "":
+		_announce_and_save(progress.on_trick(info, res, mode == Mode.PARK))
 	if jumps.active:
 		if state == State.RACE and jumps.credit(info, res, _run_tick):
 			score = jumps.points
@@ -1222,16 +1524,15 @@ func _on_trick(info: Dictionary) -> void:
 		if not bool(info.get("clean", true)) and combo_n > 0:
 			# A sketchy landing breaks the chain; the saved trick starts a new one.
 			hud.message("SKETCHY — COMBO BROKEN", Color(1.0, 0.75, 0.3), 1.6)
-			combo_pts = 0
-			combo_n = 0
-			combo_t = 0.0
+			_clear_combo()
 			if not at_finish:
 				sfx.play("miss", -9.0)
-		combo_pts += int(res.points)
+		var earned := _combo_points(String(res.name), int(res.points))
+		combo_pts += earned
 		combo_n += 1
 		combo_t = COMBO_WINDOW
-		hud.trick_popup(res.name, int(res.points), bool(res.clean))
-		hud.combo(combo_pts, combo_n)
+		hud.trick_popup(res.name, earned, bool(res.clean))
+		hud.combo(combo_pts, combo_n, _combo_mult())
 		# A recovery still earns its points. Don't ring a win over a broken chain.
 		if res.clean and not at_finish:
 			sfx.play("bonus", -8.0, 1.0 + combo_n * 0.06)
@@ -1413,6 +1714,8 @@ func _update_rumble(delta: float) -> void:
 			var bal := clampf(absf(skier.rail_bal) / 0.5, 0.0, 1.0)
 			w = maxf(w, 0.05 + 0.15 * bal)
 			s = maxf(s, 0.04 + 0.10 * bal)
+	w *= RUMBLE_LEVELS[rumble_i]
+	s *= RUMBLE_LEVELS[rumble_i]
 	if w > 0.01 or s > 0.01:
 		Input.start_joy_vibration(_pad.device, clampf(w, 0.0, 1.0), clampf(s, 0.0, 1.0), RUMBLE_FRAME)
 		_rumble_on = true
@@ -1432,9 +1735,16 @@ func _unhandled_input(event: InputEvent) -> void:
 		_using_pad = false
 	if _switching:
 		return
+	if hud.menus.is_open():
+		# Overlay buttons take navigation and A / Enter; back out here.
+		if event.is_action_pressed("pause") or event.is_action_pressed("jump_back") \
+				or event.is_action_pressed("restart"):
+			hud.menus.back()
+		return
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_F11:
-		var fs := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
-		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if fs else DisplayServer.WINDOW_MODE_FULLSCREEN)
+		fullscreen = DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_FULLSCREEN
+		_apply_display()
+		_save_config()
 		return
 	if event.is_action_pressed("hints"):
 		hud.set_hints(not hud.hints_enabled)
@@ -1465,6 +1775,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if jumps.picking:
 		_jump_menu(event)
 		return
+	if event.is_action_pressed("jump_session") and mode == Mode.RACE and state == State.TITLE:
+		_set_daily(not daily)
+		return
 	if event.is_action_pressed("jump_session") and mode == Mode.PARK and not paused:
 		if jumps.active:
 			_reset_run()
@@ -1485,33 +1798,18 @@ func _unhandled_input(event: InputEvent) -> void:
 		save_replay_copy()
 		return
 	if event.is_action_pressed("replay_watch") or line_review:
-		if _play != null:
-			_reset_run()
-			_enter_title()
-		else:
-			var run := _replay_candidate()
-			if run != null and run.length > 0:
-				# Watching a live run ends it; saving a copy does not.
-				_end_recording()
-				start_replay(run)
-			else:
-				hud.replay_notice("NO REPLAY YET", false)
+		_watch_replay()
 		return
 	if event.is_action_pressed("assist"):
 		if _play != null:
 			return
-		if state == State.RACE or state == State.FINISHED:
-			_run_event("assist")
-		else:
-			assist = (assist + 1) % ASSIST_NAMES.size()
-			skier.assist = assist
-			hud.set_assist(ASSIST_NAMES[assist])
-			_save_config()
+		_cycle_assist()
 		hud.message("LANDING ASSIST: " + ASSIST_NAMES[assist], Color(0.6, 0.85, 1.0), 1.2)
 		return
 	if state == State.TITLE:
-		if event.is_action_pressed("pause") and not (event is InputEventJoypadButton):
-			get_tree().quit()
+		if (event.is_action_pressed("pause") and not (event is InputEventJoypadButton)) \
+				or event.is_action_pressed("restart"):
+			hud.menus.open_title_menu()
 		elif event.is_action_pressed("mode_switch"):
 			_switch_mode()
 		elif mode == Mode.PARK and event.is_action_pressed("respawn"):
@@ -1521,8 +1819,6 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event.is_action_pressed("pause"):
 		_set_paused(not paused)
-	elif event.is_action_pressed("quit") and paused:
-		get_tree().quit()
 	elif event.is_action_pressed("restart"):
 		_reset_run()
 		_enter_title()
@@ -1593,6 +1889,8 @@ func _tick(delta: float) -> void:
 				_rec.record(_run_tick, skier)
 		var previous := skier.pos
 		skier.step(delta)
+		if mode == Mode.RACE and state == State.RACE and _play == null:
+			ghost.sample(_run_tick, skier)
 		_race_logic(delta, previous)
 		_run_tick += 1
 	else:
@@ -1614,6 +1912,7 @@ func _update_finish_camera(delta: float) -> void:
 
 
 func _process(delta: float) -> void:
+	_update_mouse()
 	if paused or _switching:
 		_stop_rumble()
 		return
@@ -1625,6 +1924,7 @@ func _process(delta: float) -> void:
 		_tick(SUBSTEP)
 	skier.update_visual(clampf(_accumulator / SUBSTEP, 0.0, 1.0), delta)
 	_update_trails()
+	ghost.show_at(_run_tick, ghost_on and mode == Mode.RACE and state == State.RACE)
 	if _film != "":
 		_film_camera()
 	if not _camview.is_empty():
@@ -1690,7 +1990,7 @@ static func smooth_stick(current: Vector2, target: Vector2, dt: float, rate := S
 
 func _read_controls(dt := SUBSTEP) -> void:
 	if autopilot:
-		_autopilot()
+		pilot.step()
 		return
 	# get_axis applies a dead zone per axis, then shape_stick would apply
 	# another one. Read both axes together and use only the radial zone.
@@ -1734,6 +2034,9 @@ func _race_logic(delta: float, previous: Vector3) -> void:
 		top_speed = maxf(top_speed, skier.speed * 3.6)
 	if jumps.active:
 		if state == State.RACE and jumps.complete(skier, race_time, _play != null):
+			if _counts():
+				_announce(progress.on_jump_stamps(jumps.stamps))
+				_save_config()
 			_finish()
 		return
 	if line_practice:
@@ -1808,432 +2111,13 @@ func _update_trails() -> void:
 		trails.break_tracks()
 
 
-# ------------------------------------------------------------- autopilot --
-
-func _autopilot() -> void:
-	skier.in_lx = 0.0
-	skier.in_ly = 0.0
-	skier.in_rx = 0.0
-	skier.in_ry = 0.0
-	skier.in_tuck = 0.0
-	skier.in_brake = 0.0
-	skier.in_pop = 0.0
-	skier.in_grab_l = false
-	skier.in_grab_r = false
-	if skier.airborne:
-		_autopilot_air()
-		return
-	if skier.on_rail:
-		# balance: lean against the drift
-		skier.in_lx = clampf(-skier.rail_bal * 4.0 - skier.rail_bal_v * 1.2, -1.0, 1.0)
-		return
-	var tz := skier.pos.z + 26.0
-	var td := auto_lane
-	if mode == Mode.RACE:
-		td = 0.0
-		if next_gate < course.gates.size():
-			var g: Dictionary = course.gates[next_gate]
-			if float(g.z) - skier.pos.z < 70.0:
-				tz = g.z
-				td = g.d * 0.85
-	var tx := terrain.center_x(tz) + td
-	var desired := atan2(tx - skier.pos.x, tz - skier.pos.z)
-	var vf := Vector3(skier.vel.x, 0, skier.vel.z)
-	var cur := atan2(vf.x, vf.z) if vf.length() > 1.0 else skier.yaw
-	if skier.riding_switch:
-		pass
-	var err := wrapf(desired - cur, -PI, PI)
-	skier.in_lx = clampf(-err * 3.5, -1.0, 1.0)
-	if auto_trick.has("butter"):
-		# Nose (1) or tail (-1) press, spinning on it.
-		skier.in_ly = float(auto_trick.butter)
-		skier.in_rx = float(auto_trick.get("spin", "0"))
-		return
-	if auto_trick.has("weave"):
-		# Linked turns for animation review: alternate edges every period.
-		skier.in_lx = 0.85 * signf(sin(game_t * TAU / float(auto_trick.weave)))
-		if absf(skier.pos.x - terrain.center_x(skier.pos.z)) > 14.0:
-			skier.in_lx = clampf(-err * 3.5, -1.0, 1.0)
-		return
-	if mode == Mode.RACE:
-		skier.in_tuck = 1.0 if absf(err) < 0.1 else 0.0
-		return
-	# park: hold a target speed, then perform the requested trick at the next lip
-	var nf := _next_feature()
-	var lip: float = nf.get("lip", 1e9)
-	var dist := lip - skier.pos.z
-	var target := auto_speed
-	if nf.has("h") and auto_speed <= 0.0:
-		var v_lip := {"S": 9.5, "M": 11.5, "L": 12.5, "XL": 13.5}.get(nf.size, 11.0) as float
-		target = sqrt(v_lip * v_lip + 2.0 * 9.81 * float(nf.h)) + 0.6
-	if dist > 14.0 or dist < -2.0:
-		if skier.speed > target + 0.3:
-			skier.in_brake = 0.6
-		elif skier.speed < target - 1.0:
-			skier.in_tuck = 1.0
-	else:
-		# Wind up the spin on the approach, then let go just before the lip so
-		# the coil fires as the skis leave the snow. Partial spins and
-		# cork/rodeo/misty hold a partial coil and release on the pop frame so
-		# the takeoff rate matches the planned flight.
-		var plan := _auto_plan()
-		var spin_in := float(plan.get("spin_in", auto_trick.get("spin", "0")))
-		var popv := float(auto_trick.get("pop", "1"))
-		if String(plan.kind) != "straight":
-			if absf(spin_in) > 0.0 and String(plan.kind) != "flip":
-				if _spin_dist_set:
-					if dist > auto_spin_dist:
-						skier.in_rx = spin_in
-				else:
-					# Hold the coil at the partial charge the trick needs and
-					# let go on the pop-release frame so it fires with almost
-					# no leak. The one-frame leak at release and the small
-					# ground carve yaw are included in the stick target.
-					if dist > auto_pop_dist:
-						var charge := (absf((plan.w_cmd as Vector3).y)
-							+ signf(spin_in) * AUTO_GY * 0.7) / Skier.SPIN_OPEN
-						charge = clampf(charge + Skier.SPIN_LEAK * SUBSTEP, 0.0, 1.0)
-						skier.in_rx = signf(spin_in) * charge
-			skier.in_ry = float(plan.flip_cmd)
-			if float(plan.tuck) > 0.0 and dist < 3.5:
-				skier.in_tuck = float(plan.tuck)
-			if absf(float(plan.roll_cmd)) > 0.001 and dist <= auto_pop_dist:
-				skier.in_lx = float(plan.roll_cmd)
-		else:
-			if spin_in != 0.0 and dist > auto_spin_dist:
-				skier.in_rx = spin_in
-			skier.in_ry = float(auto_trick.get("flip", "0"))
-		if popv > 0.0 and dist < 7.0 and dist > auto_pop_dist:
-			skier.in_pop = popv
-	# rails that need an ollie onto them
-	for r in terrain.rails:
-		var a: Vector3 = r.a
-		if r.kind == "rail" and absf(a.x - terrain.center_x(a.z) - auto_lane) < 2.0:
-			var dz := a.z - skier.pos.z
-			if dz > 0.6 and dz < 5.0:
-				skier.in_pop = 0.8
-				skier.in_brake = 0.0
-
-
-## Trick plan for the autopilot: maps the CLI trick request onto takeoff
-## commands (partial coil charge, flip lean and roll) whose flight loop is
-## close to the takeoff angular momentum. Backflip/frontflip and spins use
-## free loops trimmed to the landing attitude; cork/rodeo/misty use tuned
-## tuck/spot/stick schedules so only the real inertia and stick authority are
-## needed. Cork peaks past 55 deg tilt; rodeo/misty finish upright forward.
-func _auto_plan() -> Dictionary:
-	var spin_raw := float(auto_trick.get("spin", "0"))
-	var spinto := absf(float(auto_trick.get("spinto", "0")))
-	var flip_raw := float(auto_trick.get("flip", "0"))
-	var flips := absf(float(auto_trick.get("flips", "0")))
-	var roll_raw := float(auto_trick.get("roll", "0"))
-	if auto_trick.has("cork") and not auto_trick.has("roll"):
-		roll_raw = float(auto_trick.get("cork", "0"))
-		if absf(roll_raw) > 0.0:
-			if not auto_trick.has("spin"):
-				spin_raw = 1.0
-			if not auto_trick.has("spinto"):
-				spinto = 360.0
-	var yaw_dir := -signf(spin_raw) if absf(spin_raw) > 0.001 else 0.0
-	var flip_dir := signf(flip_raw) if absf(flip_raw) > 0.001 else 0.0
-	var roll_dir := signf(roll_raw) if absf(roll_raw) > 0.001 else 0.0
-	var kind := "straight"
-	var w_cmd := Vector3.ZERO
-	var segs: Array = []
-	var switch_target := false
-	if flips > 0.0 and spinto > 0.001:
-		kind = "flipspin"
-		if flip_dir < 0.0:
-			w_cmd = Vector3(AUTO_RODEO_W.x, yaw_dir * absf(AUTO_RODEO_W.y), AUTO_RODEO_W.z)
-			segs = AUTO_RODEO_SEGS
-		else:
-			w_cmd = Vector3(AUTO_MISTY_W.x, yaw_dir * absf(AUTO_MISTY_W.y), AUTO_MISTY_W.z)
-			segs = AUTO_MISTY_SEGS
-	elif flips > 0.0:
-		kind = "flip"
-		w_cmd = Vector3(flip_dir * TAU * flips / AUTO_T_NOM, 0.0, 0.0)
-	elif roll_dir != 0.0 and spinto >= 359.0:
-		kind = "cork"
-		w_cmd = Vector3(AUTO_CORK_W.x, yaw_dir * absf(AUTO_CORK_W.y), roll_dir * AUTO_CORK_W.z)
-		segs = AUTO_CORK_SEGS
-	elif spinto > 0.001:
-		kind = "spin"
-		var theta := PI if absf(spinto - 180.0) < 1.0 else TAU * (spinto / 360.0)
-		switch_target = absf(spinto - 180.0) < 1.0
-		w_cmd = Vector3(0.0, yaw_dir * theta / AUTO_T_NOM, 0.0)
-	if kind == "straight":
-		return {"kind": kind, "w_cmd": Vector3.ZERO, "segs": [], "switch": false,
-			"charge": 0.0, "flip_cmd": 0.0, "roll_cmd": 0.0, "tuck": 0.0,
-			"spin_in": spin_raw, "flip_in": flip_raw}
-	var charge := clampf(absf(w_cmd.y) / Skier.SPIN_OPEN, 0.0, 1.0)
-	var flip_cmd := clampf(w_cmd.x / Skier.FLIP_OPEN, -1.0, 1.0)
-	var roll_cmd := 0.0
-	if absf(w_cmd.z) > 0.0001:
-		var cork_k := clampf(2.0 * charge, 0.0, 1.0)
-		if cork_k > 0.01:
-			roll_cmd = clampf(w_cmd.z / (Skier.ROLL_OPEN * cork_k), -1.0, 1.0)
-	if absf(w_cmd.y) > 0.001 and absf(spin_raw) < 0.001:
-		spin_raw = 1.0
-	return {"kind": kind, "w_cmd": w_cmd, "segs": segs, "switch": switch_target,
-		"charge": charge, "flip_cmd": flip_cmd, "roll_cmd": roll_cmd, "tuck": 0.0,
-		"spin_in": spin_raw, "flip_in": flip_raw}
-
-
-func _auto_predict_land() -> Array:
-	var p := skier.pos
-	var v := skier.vel
-	var t := 0.0
-	while t < 4.0:
-		v = skier._flight_velocity(v, 0.02)
-		p += v * 0.02
-		t += 0.02
-		if p.y <= terrain.height(p.x, p.z):
-			return [t, p, v]
-	return [t, p, v]
-
-
-func _auto_inertia(tuck: float, spot: float) -> Vector3:
-	var I: Vector3 = Skier.I_OPEN.lerp(Skier.I_TUCK, clampf(tuck, 0.0, 1.0))
-	I.y *= 1.0 + 1.1 * spot
-	I.x *= 1.0 + 0.45 * spot
-	return I
-
-
-func _auto_mul(v: Vector3, d: Vector3) -> Vector3:
-	return Vector3(v.x * d.x, v.y * d.y, v.z * d.z)
-
-
-func _auto_div(v: Vector3, d: Vector3) -> Vector3:
-	return Vector3(v.x / d.x, v.y / d.y, v.z / d.z)
-
-
-func _auto_sched_at(plan: Dictionary, t: float) -> Vector4:
-	var segs: Array = plan.get("segs", [])
-	if segs.is_empty():
-		return Vector4(0.0, 0.0, 0.0, 0.0)
-	var n := segs.size()
-	var idx := clampi(int(floor(clampf(t, 0.0, AUTO_T_NOM - 0.0001) / AUTO_T_NOM * float(n))), 0, n - 1)
-	var s: Array = segs[idx]
-	return Vector4(float(s[0]), float(s[1]), float(s[2]), float(s[3]))
-
-
-## Build the flight reference from the takeoff attitude, planned rates and the
-## neutral slope-matching rotation. Flip/spin references are free loops with a
-## small smooth endpoint correction to the landing attitude; cork/rodeo/misty
-## use the tuned tuck/spot/stick schedule and its feed-forward torque.
-func _auto_ref_init(plan: Dictionary) -> void:
-	_auto_ref_q.clear()
-	_auto_ref_wb.clear()
-	var I0: Vector3 = skier._inertia(0.0)
-	var L_nb := _auto_R0.transposed() * skier._neutral_L
-	var w_nb := _auto_div(L_nb, I0)
-	var w_total: Vector3 = plan.w_cmd + w_nb
-	var Lw := _auto_R0 * _auto_mul(I0, w_total)
-	# landing attitude target
-	var pred := _auto_predict_land()
-	var p_land: Vector3 = pred[1]
-	var v_land: Vector3 = pred[2]
-	var n_land := terrain.normal(p_land.x, p_land.z)
-	var vt := v_land - n_land * v_land.dot(n_land)
-	var fwd := vt.normalized() if vt.length() > 0.5 else Vector3.FORWARD
-	var B_target := Basis(n_land.cross(fwd).normalized(), n_land, fwd)
-	if bool(plan.get("switch", false)):
-		B_target = Basis(n_land, PI) * B_target
-	var n := int(ceil(AUTO_T_NOM / SUBSTEP)) + 2
-	var last_q := Quaternion.IDENTITY
-	var segs: Array = plan.get("segs", [])
-	if not segs.is_empty():
-		var B := _auto_R0
-		var Lw_ref := Lw
-		var tuck_s := 0.0
-		var spot := 0.0
-		var wx := 0.0
-		var wy := 0.0
-		for i in n:
-			var t := float(i) * SUBSTEP
-			var sched := _auto_sched_at(plan, t)
-			var Icur := _auto_inertia(tuck_s, spot)
-			var wb := _auto_div(B.transposed() * Lw_ref, Icur)
-			var q := B.get_rotation_quaternion()
-			if i > 0 and q.dot(last_q) < 0.0:
-				q = -q
-			last_q = q
-			_auto_ref_q.append(q)
-			_auto_ref_wb.append(wb)
-			tuck_s = move_toward(tuck_s, sched.x, SUBSTEP * 6.0)
-			var spot_t := 0.0
-			if absf(wy) > 0.5:
-				spot_t = clampf(sched.y * signf(wy), 0.0, 1.0)
-			if absf(wx) > 0.5:
-				spot_t = maxf(spot_t, clampf(-sched.z * signf(wx), 0.0, 1.0))
-			spot = move_toward(spot, spot_t, SUBSTEP * 6.0)
-			Icur = _auto_inertia(tuck_s, spot)
-			var tau_ff := Vector3(sched.z * Skier.AIR_TORQUE.x, -sched.y * Skier.AIR_TORQUE.y,
-				sched.w * Skier.ROLL_TORQUE)
-			Lw_ref += B * tau_ff * SUBSTEP
-			wb = _auto_div(B.transposed() * Lw_ref, Icur)
-			wx = wb.x
-			wy = wb.y
-			var w := B * wb
-			var wl := w.length()
-			if wl > 0.00001:
-				B = (Basis(w / wl, wl * SUBSTEP) * B).orthonormalized()
-		_auto_ref_ready = true
-		return
-	# free loop reference, then distribute the endpoint correction to B_target
-	var qfree: Array[Quaternion] = []
-	var wbfree: Array[Vector3] = []
-	var B := _auto_R0
-	for i in n:
-		var wb := _auto_div(B.transposed() * Lw, I0)
-		var q := B.get_rotation_quaternion()
-		if i > 0 and q.dot(last_q) < 0.0:
-			q = -q
-		last_q = q
-		qfree.append(q)
-		wbfree.append(wb)
-		var w := B * wb
-		var wl := w.length()
-		if wl > 0.00001:
-			B = (Basis(w / wl, wl * SUBSTEP) * B).orthonormalized()
-	var Bf := Basis(qfree[qfree.size() - 1]).orthonormalized()
-	var Cend := B_target * Bf.transposed()
-	var qc := Cend.get_rotation_quaternion()
-	if qc.w < 0.0:
-		qc = -qc
-	var cang := 2.0 * acos(clampf(qc.w, -1.0, 1.0))
-	var caxis := Vector3.ZERO
-	var csv := sqrt(maxf(1.0 - qc.w * qc.w, 0.0))
-	if csv > 1e-5:
-		caxis = qc.get_axis().normalized()
-	var omega_c := caxis * (cang / AUTO_T_NOM)
-	last_q = Quaternion.IDENTITY
-	for i in n:
-		var t := float(i) * SUBSTEP
-		var s := clampf(t / AUTO_T_NOM, 0.0, 1.0)
-		var Bfree := Basis(qfree[i]).orthonormalized()
-		var C := Basis.IDENTITY
-		if cang > 1e-5 and caxis.length_squared() > 0.5:
-			C = Basis(caxis, cang * s)
-		var B_ref := (C * Bfree).orthonormalized()
-		var wb_ref: Vector3 = wbfree[i] + Bfree.transposed() * (C.transposed() * omega_c)
-		var q := B_ref.get_rotation_quaternion()
-		if i > 0 and q.dot(last_q) < 0.0:
-			q = -q
-		last_q = q
-		_auto_ref_q.append(q)
-		_auto_ref_wb.append(wb_ref)
-	_auto_ref_ready = true
-
-
-## Reference-tracking air controller for recognised tricks: feed-forward the
-## planned tuck/spot/stick schedule and trim the residual attitude and rate
-## error with the real stick torques (clamped to their authority).
-func _autopilot_tracked_air(plan: Dictionary) -> void:
-	if not _auto_ref_ready:
-		_auto_ref_init(plan)
-	var t_eff := clampf(skier.air_t, 0.0, AUTO_T_NOM)
-	var ft := clampf(t_eff / SUBSTEP, 0.0, float(_auto_ref_q.size() - 1))
-	var i0 := int(floor(ft))
-	var i1 := mini(i0 + 1, _auto_ref_q.size() - 1)
-	var frac := ft - float(i0)
-	var q_ref: Quaternion = _auto_ref_q[i0].slerp(_auto_ref_q[i1], frac)
-	var B_ref := Basis(q_ref).orthonormalized()
-	var wb_ref: Vector3 = _auto_ref_wb[i0].lerp(_auto_ref_wb[i1], frac)
-	var sched := _auto_sched_at(plan, t_eff)
-	var qe := (skier.body_basis.transposed() * B_ref).get_rotation_quaternion()
-	if qe.w < 0.0:
-		qe = -qe
-	var e_ang := 2.0 * acos(clampf(qe.w, -1.0, 1.0))
-	var e_b := Vector3.ZERO
-	var esv := sqrt(maxf(1.0 - qe.w * qe.w, 0.0))
-	if esv > 1e-5:
-		e_b = qe.get_axis() * e_ang
-	var w_des := wb_ref + e_b * AUTO_TRACK_KP
-	var I_cur := skier._flight_inertia()
-	var L_act := skier.body_basis.transposed() * skier.ang_mom
-	var L_des := _auto_mul(I_cur, w_des)
-	var tau_fb := (L_des - L_act) * AUTO_TRACK_KL
-	# Cork's tuck-only loop keeps spot at zero; let the tuned tuck schedule
-	# and takeoff charge carry it, so the sticks stay untouched (spot stays off).
-	if String(plan.kind) == "cork":
-		tau_fb = Vector3.ZERO
-	var tau_ff := Vector3(sched.z * Skier.AIR_TORQUE.x, -sched.y * Skier.AIR_TORQUE.y,
-		sched.w * Skier.ROLL_TORQUE)
-	var tau := tau_ff + tau_fb
-	skier.in_ry = clampf(tau.x / Skier.AIR_TORQUE.x, -1.0, 1.0)
-	skier.in_rx = clampf(-tau.y / Skier.AIR_TORQUE.y, -1.0, 1.0)
-	skier.in_ly = clampf(tau.z / Skier.ROLL_TORQUE, -1.0, 1.0)
-	skier.in_tuck = sched.x
-	skier.in_pop = 0.0
-
-
-func _autopilot_air() -> void:
-	var plan := _auto_plan()
-	var t_rem := maxf(skier.time_to_land(), 0.05)
-	var g := String(auto_trick.get("grab", ""))
-	var grab_active := g != "" and skier.air_t > 0.2 and t_rem > float(auto_trick.get("grabrelease", "0.45"))
-	if String(plan.kind) == "straight":
-		# A "skilled rider": tuck to speed rotation up, spot (open up) to slow it,
-		# aiming to finish the requested rotation exactly at touchdown.
-		var rates := skier.air_rates()
-		var want_spin := deg_to_rad(float(auto_trick.get("spinto", "0")))
-		var want_flip := TAU * absf(float(auto_trick.get("flips", "0")))
-		var tuck := 0.0
-		if want_flip > 0.0:
-			var rem := want_flip - absf(skier.air_flip)
-			var need := rem / t_rem
-			var fdir := signf(rates.x) if absf(rates.x) > 0.1 else -1.0
-			if absf(rates.x) < need * 0.97 and rem > 0.3:
-				tuck = 1.0
-				skier.in_ry = fdir
-			elif absf(rates.x) > need * 1.03 or rem < 0.3:
-				skier.in_ry = -fdir
-				tuck = 1.0 if absf(rates.x) < need else 0.0
-			else:
-				tuck = 1.0 if absf(rates.x) < need else 0.0
-			if rem < 0.35:
-				tuck = 0.0
-		if want_spin > 0.0:
-			var rem_s := want_spin - absf(skier.air_yaw)
-			var need_s := rem_s / t_rem
-			var dir := signf(rates.y) if absf(rates.y) > 0.1 else 1.0
-			if absf(rates.y) < need_s * 0.97 and rem_s > 0.3:
-				tuck = maxf(tuck, 1.0)
-				skier.in_rx = -dir
-			elif absf(rates.y) > need_s * 1.03 or rem_s < 0.3:
-				skier.in_rx = dir
-		skier.in_tuck = tuck
-	else:
-		_autopilot_tracked_air(plan)
-	if auto_trick.has("shifty") and skier.air_t > 0.15 and t_rem > 0.35:
-		var sdir := float(auto_trick.shifty)
-		skier.in_lx = sdir
-		skier.in_rx = -sdir
-	if grab_active:
-		# The first letters pick the hand: r, l, or lr for both.
-		var both := g.begins_with("lr") or g.begins_with("rl")
-		skier.in_grab_r = both or g.begins_with("r")
-		skier.in_grab_l = both or g.begins_with("l")
-		# e.g. rtip, rtail, rmute, rjapan, rblunt, r (safety), lr (truck driver).
-		# Left-stick up/down/forward select the grab; no roll torque while grabbing.
-		skier.in_ly = 0.0
-		var side := 1.0 if g.begins_with("r") else -1.0
-		if g.contains("tip") or g.contains("japan"):
-			skier.in_ly = 1.0
-		if g.contains("tail") or g.contains("blunt"):
-			skier.in_ly = -1.0
-		if g.contains("mute") or g.contains("japan") or g.contains("blunt"):
-			skier.in_lx = -side
-
-
 func _next_feature() -> Dictionary:
-	var best := {}
-	for f in terrain.features:
-		if f.kind == "kicker" and absf(float(f.d) - auto_lane) < 3.0 and float(f.lip) > skier.pos.z - 2.0:
-			if best.is_empty() or float(f.lip) < float(best.lip):
-				best = f
-	return best
+	return pilot.next_feature()
+
+
+## The autopilot's in-air control. Tests override this to script the air.
+func _autopilot_air() -> void:
+	pilot.air()
 
 
 # ------------------------------------------------------------ automation --
@@ -2289,9 +2173,18 @@ func _load_best() -> void:
 		best_time = cf.get_value("race", "best", -1.0)
 		pace.load_best(cf.get_value("race", RacePace.SAVE_KEY, PackedFloat64Array()))
 		best_score = cf.get_value("park", "best", 0)
+		progress.load_from(cf)
+		jumps.load_saved(cf.get_value("jumps", "stamps", []), cf.get_value("jumps", "best", []),
+				cf.get_value("jumps", "tries", []))
 		quality = clampi(cf.get_value("settings", "quality", quality), 0, QUALITY_NAMES.size() - 1)
 		hud.blur_enabled = cf.get_value("settings", "speed_blur", hud.blur_enabled)
 		hud.set_hints(cf.get_value("settings", "hints", hud.hints_enabled))
+		fullscreen = bool(cf.get_value("settings", "fullscreen", fullscreen))
+		ui_scale_i = clampi(cf.get_value("settings", "ui_scale", ui_scale_i), 0, UI_SCALES.size() - 1)
+		rumble_i = clampi(cf.get_value("settings", "rumble", rumble_i), 0, RUMBLE_LEVELS.size() - 1)
+		ghost_on = bool(cf.get_value("settings", "ghost", ghost_on))
+		for group in volumes:
+			volumes[group] = clampi(cf.get_value("audio", group, volumes[group]), 0, VOLUME_STEPS)
 		if _assist_override < 0:
 			assist = clampi(cf.get_value("settings", "assist", assist), 0, ASSIST_NAMES.size() - 1)
 			skier.assist = assist
@@ -2301,13 +2194,31 @@ func _load_best() -> void:
 ## Capture live values now, write after input/simulation (including on a
 ## finish tick). Replay settings and scores never enter this snapshot.
 func _save_config() -> void:
-	if autopilot or _play != null:
+	if autopilot:
 		return
 	var changes := ConfigFile.new()
-	changes.set_value("race", "best", best_time)
-	if not pace.best.is_empty():
-		changes.set_value("race", RacePace.SAVE_KEY, pace.best)
+	# Device settings belong to the player even while a replay is showing.
+	changes.set_value("settings", "fullscreen", fullscreen)
+	changes.set_value("settings", "ui_scale", ui_scale_i)
+	changes.set_value("settings", "rumble", rumble_i)
+	changes.set_value("settings", "ghost", ghost_on)
+	for group in volumes:
+		changes.set_value("audio", group, volumes[group])
+	if _play != null:
+		_write_config.call_deferred(changes)
+		return
+	var section := "daily" if daily else "race"
+	if daily:
+		changes.set_value("daily", "seed", course_seed)
+	changes.set_value(section, "best", best_time)
+	# A new day's Daily must also clear yesterday's splits, even when empty.
+	if daily or not pace.best.is_empty():
+		changes.set_value(section, RacePace.SAVE_KEY, pace.best)
 	changes.set_value("park", "best", best_score)
+	progress.store(changes)
+	changes.set_value("jumps", "stamps", jumps.stamps)
+	changes.set_value("jumps", "best", jumps.best)
+	changes.set_value("jumps", "tries", jumps.tries)
 	changes.set_value("settings", "quality", quality)
 	changes.set_value("settings", "speed_blur", hud.blur_enabled)
 	changes.set_value("settings", "hints", hud.hints_enabled)

@@ -285,6 +285,8 @@ var loading_label: Label
 var finish_box: PanelContainer
 var finish_vbox: VBoxContainer
 var pause_box: Control
+var menus: MenuPanel
+var _pause_v: VBoxContainer
 var _replay_notice: PanelContainer
 var _replay_notice_label: Label
 var _replay_notice_fade: Tween
@@ -296,6 +298,9 @@ var _park := false
 var line_practice := false
 var line_landings: Array[bool] = [false, false, false]
 var _pad_on := true
+## Race layout shown on the title: name and its gate count.
+var race_course := "CLASSIC"
+var race_gates := 36
 
 # Hints are presentation only. Neither input sampling nor replay data uses this state.
 const ACCENT := Color(1.0, 0.85, 0.3)
@@ -452,6 +457,12 @@ func _ready() -> void:
 	_build_title()
 	_build_finish()
 	_build_pause()
+	menus = MenuPanel.new()
+	add_child(menus)
+	menus.setup(font_reg, font_black)
+	menus.build_pause_row(_pause_v)
+	_pause_v.add_child(_label("D-PAD / ARROWS   choose        A / ENTER   select        ESC / START   resume",
+			17, font_bold, Color(1, 1, 1, 0.75), HORIZONTAL_ALIGNMENT_CENTER))
 	_build_replay_notice()
 	set_hints(true)
 	race_box.visible = false
@@ -592,6 +603,7 @@ func _build_pause() -> void:
 	v.alignment = BoxContainer.ALIGNMENT_CENTER
 	v.add_theme_constant_override("separation", 12)
 	pause_box.add_child(v)
+	_pause_v = v
 	v.add_child(_label("PAUSED", 44, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
 	var grid := GridContainer.new()
 	grid.columns = 3
@@ -623,7 +635,6 @@ func _build_pause() -> void:
 			17, font_reg, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
 	pause_hints = _label("", 18, font_bold, ACCENT, HORIZONTAL_ALIGNMENT_CENTER)
 	v.add_child(pause_hints)
-	v.add_child(_label("ESC / START   resume        BACKSPACE / BACK   menu        Q   quit", 22, font_bold, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
 	pause_box.visible = false
 
 
@@ -974,7 +985,7 @@ func show_title(on: bool, park: bool) -> void:
 	race_tab.label_settings.font_color = Color.WHITE if park else ACCENT
 	park_tab.get_child(0).visible = park
 	race_tab.get_child(0).visible = not park
-	title_hint.text = "SPACE / A   DROP IN       TAB / LB / RB   CHANGE MODE"
+	title_hint.text = "SPACE / A   DROP IN       TAB / LB / RB   CHANGE MODE       ESC / BACK   MENU"
 	var tips: Array
 	if park:
 		title_hint.text = "SPACE / A   DROP IN     R / Y   FIRST LINE     J / X   JUMPS     TAB / LB / RB   MODE"
@@ -983,7 +994,8 @@ func show_title(on: bool, park: bool) -> void:
 				"POP", "Hold Space / LT. Release at the lip of the jump.",
 				"SPIN", "Hold ← / → or right stick sideways. Let go at takeoff."]
 	else:
-		mode_desc.text = "36 gates. 4 jumps. Each miss adds 2 s. Finish to set your pace."
+		title_hint.text = "SPACE / A   DROP IN     J / X   COURSE     TAB / LB / RB   MODE     ESC / BACK   MENU"
+		mode_desc.text = "%s COURSE   ·   %d gates. 4 jumps. Each miss adds 2 s." % [race_course, race_gates]
 		tips = ["CARVE", "A / D or left stick. With hints on, keep the dot between the marks.",
 				"TUCK", "Hold Shift / RT for speed on the straights.",
 				"BONUS", "Each clean 360 or flip takes a second off your time."]
@@ -1050,7 +1062,8 @@ func update_park(score: int, combo_frac: float, spawn_kmh: float, marker: bool, 
 	park_info.text = "SPAWN %d km/h · %s · MARKER %s" % [int(spawn_kmh), "SWITCH" if switch else "REGULAR", "SET" if marker else "—"]
 
 
-func combo(pts: int, n: int) -> void:
+## n counts the tricks in the chain; shown is the multiplier it pays (capped).
+func combo(pts: int, n: int, shown := -1) -> void:
 	# Bump the counter when the chain grows; a reset just clears it.
 	if n > _combo_n:
 		_combo_t = 0.0
@@ -1058,7 +1071,7 @@ func combo(pts: int, n: int) -> void:
 		_combo_t = COMBO_BUMP
 		combo_label.scale = Vector2.ONE
 	_combo_n = n
-	combo_label.text = ("×%d   %s" % [n, fmt_int(pts)]) if n > 0 else ""
+	combo_label.text = ("×%d   %s" % [n if shown < 0 else shown, fmt_int(pts)]) if n > 0 else ""
 
 
 ## Popup motion shared by the trick, points and message labels: a quick
@@ -1173,6 +1186,11 @@ func show_pause(on: bool) -> void:
 	pause_box.visible = on
 	if on:
 		hint_panel.visible = false
+		menus.focus_pause()
+	else:
+		var owner := get_viewport().gui_get_focus_owner()
+		if owner != null and pause_box.is_ancestor_of(owner):
+			get_viewport().gui_release_focus()
 
 
 func _row(a: String, b: String) -> HBoxContainer:

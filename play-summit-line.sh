@@ -7,6 +7,11 @@ if ! command -v "$godot_bin" >/dev/null 2>&1; then
     printf '%s\n' 'Godot 4.8 not found. Put godot on PATH or set GODOT_BIN to the executable.' >&2
     exit 1
 fi
+case "$("$godot_bin" --version 2>/dev/null)" in
+    4.8.*) ;;
+    *) printf 'Warning: Summit Line is made for Godot 4.8; found %s. It may not run correctly.\n' \
+        "$("$godot_bin" --version 2>/dev/null)" >&2 ;;
+esac
 
 # Import is incremental. Recheck rather than trusting an old .godot cache
 # after the player pulls an update with new script classes or resources.

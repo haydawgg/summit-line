@@ -141,7 +141,7 @@ func _picker(j: JumpSession, i: int) -> void:
 				120, false, HORIZONTAL_ALIGNMENT_CENTER)
 	_text(PAD, 251, "%.0f m deck    /    %.0f km/h start    /    %d %s" %
 			[j.ramp.t, JumpSession.SPEEDS[i] * 3.6, j.tries[i], "try" if j.tries[i] == 1 else "tries"], 23)
-	_text(PAD, 283, "Clear the deck and land clean. Goals last this session.", 19, DIM, INNER, true)
+	_text(PAD, 283, "Clear the deck and land clean. Goals are saved.", 19, DIM, INNER, true)
 
 
 func _result(j: JumpSession, size_name: String) -> void:

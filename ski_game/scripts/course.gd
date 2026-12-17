@@ -12,6 +12,8 @@ const BLUE := Color(0.05, 0.22, 0.88)
 
 var terrain: Terrain
 var gates: Array[Dictionary] = []
+## Seeds the gate rhythm and offsets. 2026 is the Classic course.
+var gate_seed := 2026
 var _flag_shader: Shader
 var _pole_red: StandardMaterial3D
 var _pole_blue: StandardMaterial3D
@@ -87,7 +89,7 @@ func _frame(z: float) -> Basis:
 
 func _build_gates() -> void:
 	var rng := RandomNumberGenerator.new()
-	rng.seed = 2026
+	rng.seed = gate_seed
 	var z := 75.0
 	var side := 1.0
 	var pole_mesh := CylinderMesh.new()
