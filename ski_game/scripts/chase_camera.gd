@@ -10,6 +10,7 @@ var orbit_angle := 0.0
 var orbit_dist := 7.5
 var trauma := 0.0
 var park := false
+var first_line := false
 var frame_offset := 0.0
 var fixed_from := Vector3.ZERO
 var fixed_to := Vector3.ZERO
@@ -72,6 +73,16 @@ func _desired_chase(spd: float) -> Vector3:
 	# Ride above the uphill snow even on a steep pitch; on takeoff let
 	# the boom leave the ground with the rider instead of diving behind.
 	d.y = maxf(d.y + 2.1, terrain.height(d.x, d.z) + 2.75)
+	if park and first_line:
+		# The start roll and the S runout briefly hide the next target
+		# behind snow. Float above those two crests, settling back to the
+		# normal close view for takeoff and the slide. Never aim for a lane.
+		var z := target.render_focus.z
+		var lip: float = terrain.features[0].lip
+		var entry: Vector3 = terrain.rails[0].a
+		var start := smoothstep(55.0, 85.0, lip - z)
+		var transfer := smoothstep(10.0, 24.0, z - lip) * smoothstep(0.0, 10.0, entry.z - z)
+		d.y += 0.8 * (start + transfer)
 	return d
 
 

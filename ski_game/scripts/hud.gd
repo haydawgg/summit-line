@@ -85,6 +85,27 @@ class RailBalance extends Control:
 		draw_rect(Rect2(cursor - 4, 2, 8, 13), edge if absf(lean) >= 0.75 else Hud.ACCENT)
 
 
+## First-line approach: where the current track would cross the box entrance.
+## Give small misses more space without losing the direction of a wide miss.
+class BoxAim extends Control:
+	var miss := 0.0
+	var half_width := 0.0
+
+	func _x(meters: float) -> float:
+		return size.x * 0.5 * (1.0 + meters / (3.0 + absf(meters)))
+
+	func _draw() -> void:
+		draw_rect(Rect2(0, 7, size.x, 3), Color(1, 1, 1, 0.3))
+		var left := _x(-half_width)
+		var right := _x(half_width)
+		draw_rect(Rect2(left, 3, right - left, 11), Color(0.0, 0.9, 0.8, 0.45))
+		for x in [left, right]:
+			draw_rect(Rect2(x - 1, 1, 2, 15), Color.WHITE)
+		var dot := Vector2(_x(miss), 8.5)
+		draw_circle(dot, 8.0, Color(0.02, 0.05, 0.1), true, -1.0, true)
+		draw_circle(dot, 6.0, Hud.ACCENT, true, -1.0, true)
+
+
 ## Jump telemetry (F7): pop and spin-release timing against the lip, coil,
 ## takeoff rates, and how close the landing came to each crash limit.
 class TelemetryPanel extends Control:
@@ -264,6 +285,8 @@ var telemetry: TelemetryPanel
 var _t := 0.0
 var _flash := 0.0
 var _park := false
+var line_practice := false
+var line_landings: Array[bool] = [false, false, false]
 var _pad_on := true
 
 # Hints are presentation only. Neither input sampling nor replay data uses this state.
@@ -277,6 +300,7 @@ var hint_detail: Label
 var hint_track: ColorRect
 var hint_fill: ColorRect
 var rail_meter: RailBalance
+var box_aim: BoxAim
 var _feedback_result := ""
 var _feedback := ""
 var _feedback_left := 0.0
@@ -514,7 +538,7 @@ func _build_title() -> void:
 		mode_tips.add_child(_label("", 18, font_black, ACCENT, HORIZONTAL_ALIGNMENT_LEFT))
 		mode_tips.add_child(_label("", 19, font_reg, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT))
 	v.add_child(mode_tips)
-	title_hint = _label("SPACE / A   DROP IN       TAB / LB / RB   CHANGE MODE", 22, font_black, ACCENT, HORIZONTAL_ALIGNMENT_LEFT)
+	title_hint = _label("", 22, font_black, ACCENT, HORIZONTAL_ALIGNMENT_LEFT)
 	v.add_child(title_hint)
 	loading_label = _label("BUILDING MOUNTAIN…", 22, font_black, ACCENT, HORIZONTAL_ALIGNMENT_LEFT)
 	loading_label.visible = false
@@ -576,8 +600,8 @@ func _build_pause() -> void:
 		["A / D + opposite arrow", "Opposite sticks", "Shifty"],
 		["X", "B", "On snow: tap for a speed check   ·   hold for a hockey stop"],
 		["X", "B", "On a rail or box: tap to switch up"],
-		["R", "Y", "Respawn"],
-		["T   ·   [ ]   ·   Z", "X   ·   D-pad ← →   ·   ↓", "Park: set a marker   ·   spawn speed   ·   switch stance"],
+		["R", "Y", "Respawn   ·   First Line: retry from the top"],
+		["T   ·   [ ]   ·   Z", "X   ·   D-pad ← →   ·   ↓", "Full Park: set a marker   ·   spawn speed   ·   switch stance"],
 		["F4", "D-pad ↑", "Cycle landing assist"],
 	]
 	for i in rows.size():
@@ -619,6 +643,11 @@ func _build_hints() -> void:
 	rail_meter.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hint_panel.add_child(rail_meter)
 	rail_meter.visible = false
+	box_aim = BoxAim.new()
+	_place(box_aim, Control.PRESET_BOTTOM_WIDE, 18, -21, -18, -4)
+	box_aim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hint_panel.add_child(box_aim)
+	box_aim.visible = false
 	hint_panel.visible = false
 
 
@@ -644,6 +673,7 @@ func _hint(heading: String, detail: String, progress := -1.0, lean := INF) -> vo
 	hint_detail.text = detail
 	hint_track.visible = progress >= 0.0
 	hint_fill.anchor_right = clampf(progress, 0.0, 1.0)
+	box_aim.visible = false
 	rail_meter.visible = is_finite(lean)
 	if rail_meter.visible:
 		rail_meter.lean = clampf(lean, -1.0, 1.0)
@@ -713,14 +743,17 @@ func jump_hint(j: Dictionary) -> void:
 
 func _rail_hint(s: Skier) -> void:
 	var lean := s.rail_bal / Skier.RAIL_BALANCE_LIMIT
+	var starter := line_practice and s.terrain.park and s.rail_i == 0
+	var correction := "Tap briefly, then let the marker settle." if starter else "Ease off as the marker reaches the middle."
 	# Don't cue a second correction if the rider is already coming back.
 	var projected := (s.rail_bal + 0.15 * s.rail_bal_v) / Skier.RAIL_BALANCE_LIMIT
 	if lean > 0.35 and projected > 0.2:
-		_hint("LEAN LEFT   ·   A / LEFT STICK ←", "Ease off as the marker reaches the middle.", -1.0, lean)
+		_hint("LEAN LEFT   ·   A / LEFT STICK ←", correction, -1.0, lean)
 	elif lean < -0.35 and projected < -0.2:
-		_hint("LEAN RIGHT   ·   D / LEFT STICK →", "Ease off as the marker reaches the middle.", -1.0, lean)
+		_hint("LEAN RIGHT   ·   D / LEFT STICK →", correction, -1.0, lean)
 	else:
-		_hint("BALANCE   ·   A / D OR LEFT STICK", "Center the marker. Tap X / B to switch up.", -1.0, lean)
+		_hint("BALANCE   ·   A / D OR LEFT STICK",
+				"Use small taps to center the marker." if starter else "Center the marker. Tap X / B to switch up.", -1.0, lean)
 
 
 func _air_hint(s: Skier) -> void:
@@ -737,10 +770,68 @@ func _air_hint(s: Skier) -> void:
 		hint_panel.visible = false
 
 
+# Only in the optional S → flat box → M line. Never infer a mount from
+# alignment: this projects the current velocity, not a future turn or bounce.
+func _line_hint(s: Skier) -> bool:
+	if s.vel.z < 3.0 or not s.terrain.park:
+		return false
+	var jump := s.terrain.features[3]
+	if s.airborne:
+		# Offer a first grip only on the M takeoff. Leave reaction time on
+		# both sides of the hold and defer to the existing live grip meter.
+		if s.pop_charge > 0.0 or s.grab_name != "" or not s.grabs.is_empty() \
+				or s.air_t < 0.12 or s._land_eta < Tricks.GRAB_MIN_HOLD + 0.6 \
+				or s.air_rates().length() > 1.5 or s._jump.is_empty():
+			return false
+		var start: Vector3 = s._jump.pos
+		if start.z < jump.z0 or start.z > jump.lip + 0.5 \
+				or absf(start.x - s.terrain.center_x(start.z) - jump.d) > jump.w * 0.5:
+			return false
+		_hint("SAFETY   ·   HOLD Q / LB", "Keep the left stick centered. Release when the bar fills.")
+		return true
+	if not s.grounded or (_feedback_result == "sketchy" and _feedback_left > 1.8):
+		return false
+	var box := s.terrain.rails[0]
+	var lateral := s.pos.x - s.terrain.center_x(s.pos.z)
+	if lateral < -16.0 or lateral > 4.0:
+		return false
+	var first := s.terrain.features[0]
+	if s.pos.z > first.lip + first.t and s.pos.z < box.a.z:
+		var remaining: float = box.a.z - s.pos.z
+		var eta := remaining / s.vel.z
+		# Downhill +Z is camera-forward, so −X appears on the right.
+		var miss: float = box.a.x - (s.pos.x + s.vel.x * eta)
+		# Stop cueing outside the approach corridor rather than suggesting a
+		# desperate cut across the snow after the skier has bypassed it.
+		if absf(miss) > box.half_w + Skier.RAIL_MAGNET + remaining * 0.5:
+			return false
+		if s.skid > 0.4 or s.brake_s > 0.05:
+			_hint("FLAT BOX   ·   STRAIGHTEN UP", "Let the skis run flat before the ramp.")
+		elif s.speed >= 16.5 and eta > 1.0:
+			# A fast ride-on can overshoot the whole deck. Don't call
+			# for brakes at the lip, where X / B becomes a switch-up.
+			_hint("FLAT BOX   ·   CHECK SPEED", "Tap X / B early. Too much speed can clear the box.")
+		else:
+			_hint("LINE UP   ·   RIGHT BOX" if eta > 1.6 else "FLAT BOX   ·   STRAIGHTEN UP",
+					"Aim the dot between the marks. Ride on without popping.")
+			box_aim.miss = miss
+			box_aim.half_width = box.half_w
+			box_aim.visible = true
+			box_aim.queue_redraw()
+		return true
+	if s.pos.z > box.b.z and s.pos.z < jump.z0 and lateral < -jump.w * 0.5 \
+			and is_inf(_lip_eta(s)):
+		_hint("CARVE BACK TO CENTER   ·   M", "Follow the chevrons to the middle jump.")
+		return true
+	return false
+
+
 func update_hints(s: Skier, elapsed: float, live: bool, delta: float) -> void:
 	_feedback_left = maxf(_feedback_left - delta, 0.0)
 	if not hints_enabled or not live:
 		hint_panel.visible = false
+		return
+	if line_practice and _line_hint(s):
 		return
 	if not s.grounded:
 		_skid_time = 0.0
@@ -808,6 +899,19 @@ func set_mode(park: bool) -> void:
 	_park = park
 
 
+func set_line_practice(active: bool) -> void:
+	line_practice = active
+	line_landings.fill(false)
+	_clear_popups()
+
+
+func _clear_popups() -> void:
+	# Do not carry a bail, a combo popup, or a flash into the next attempt.
+	for label in [msg_label, trick_label, trick_pts, count_label]:
+		label.text = ""
+	_flash = 0.0
+
+
 func show_title(on: bool, park: bool) -> void:
 	_park = park
 	title_box.visible = on
@@ -820,16 +924,16 @@ func show_title(on: bool, park: bool) -> void:
 	assist_label.visible = not on
 	if not on:
 		return
-	for label in [msg_label, trick_label, trick_pts, count_label]:
-		label.text = ""
-	_flash = 0.0
+	_clear_popups()
 	hint_panel.visible = false
 	park_tab.label_settings.font_color = ACCENT if park else Color.WHITE
 	race_tab.label_settings.font_color = Color.WHITE if park else ACCENT
 	park_tab.get_child(0).visible = park
 	race_tab.get_child(0).visible = not park
+	title_hint.text = "SPACE / A   DROP IN       TAB / LB / RB   CHANGE MODE"
 	var tips: Array
 	if park:
+		title_hint.text = "SPACE / A   DROP IN      R / Y   FIRST LINE PRACTICE      TAB / LB / RB   MODE"
 		mode_desc.text = "Link tricks on S–XL jumps and rails. Bail and you lose the combo."
 		tips = ["CARVE", "A / D or left stick to steer your skis.",
 				"POP", "Hold Space / LT. Release at the lip of the jump.",
@@ -898,6 +1002,9 @@ func update_park(score: int, combo_frac: float, spawn_kmh: float, marker: bool, 
 	score_label.text = fmt_int(score)
 	combo_bar.offset_left = -150.0 * combo_frac
 	combo_bar.offset_right = 150.0 * combo_frac
+	if line_practice:
+		park_info.text = "FIRST LINE   ·   S  →  BOX  →  M      R / Y   RETRY"
+		return
 	park_info.text = "SPAWN %d km/h · %s · MARKER %s" % [int(spawn_kmh), "SWITCH" if switch else "REGULAR", "SET" if marker else "—"]
 
 
@@ -957,6 +1064,9 @@ func toggle_overlay() -> void:
 
 
 func message(text: String, col := Color.WHITE, dur := 1.6) -> void:
+	# A replay-save confirmation belongs above, not behind, the results panel.
+	msg_label.anchor_top = 0.13 if line_practice and finish_box.visible else 0.24
+	msg_label.anchor_bottom = msg_label.anchor_top
 	msg_label.text = text
 	msg_label.label_settings.font_color = col
 	msg_t = dur
@@ -1012,9 +1122,15 @@ func show_finish(run: float, penalty: float, bonus: float, final_t: float, best:
 	finish_box.visible = true
 
 
-func show_park_finish(score: int, best: int, record: bool, best_trick: String, best_pts: int) -> void:
+func show_park_finish(score: int, best: int, record: bool, best_trick: String, best_pts: int, bailed := false) -> void:
 	_clear_finish()
-	finish_vbox.add_child(_label("PARK RUN", 22, font_bold, Color(1, 1, 1, 0.75), HORIZONTAL_ALIGNMENT_CENTER))
+	var heading := "PARK RUN"
+	if line_practice:
+		heading = "FIRST LINE   ·   " + ("BAILED" if bailed else "PRACTICE")
+		combo(0, 0)
+		clear_hints()
+		_clear_popups()
+	finish_vbox.add_child(_label(heading, 22, font_bold, Color(1, 1, 1, 0.75), HORIZONTAL_ALIGNMENT_CENTER))
 	finish_vbox.add_child(_label(fmt_int(score), 78, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
 	if record:
 		finish_vbox.add_child(_label("NEW BEST SCORE", 22, font_black, Color(1.0, 0.82, 0.2), HORIZONTAL_ALIGNMENT_CENTER))
@@ -1026,7 +1142,15 @@ func show_park_finish(score: int, best: int, record: bool, best_trick: String, b
 	finish_vbox.add_child(bt)
 	if best_pts > 0:
 		finish_vbox.add_child(_label("+" + fmt_int(best_pts), 20, font_bold, Color(1.0, 0.85, 0.3), HORIZONTAL_ALIGNMENT_CENTER))
-	finish_vbox.add_child(_label("A / SPACE  ride again", 20, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
+	if line_practice:
+		var stages := ["S", "BOX", "M"]
+		for i in stages.size():
+			stages[i] += "   " + ("Landed" if line_landings[i] else "—")
+		finish_vbox.add_child(_label("        ".join(stages), 18, font_bold, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
+		finish_vbox.add_child(_label("R / Y   RETRY       F6 / L3   REPLAY", 22, font_black, ACCENT, HORIZONTAL_ALIGNMENT_CENTER))
+		finish_vbox.add_child(_label("F5   Save attempt      Backspace / Back   Menu", 18, font_bold, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
+	else:
+		finish_vbox.add_child(_label("A / SPACE  ride again", 20, font_black, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER))
 	finish_box.visible = true
 
 

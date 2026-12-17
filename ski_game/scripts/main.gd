@@ -11,6 +11,8 @@ const MISS_PENALTY := 2.0
 const SUBSTEP := 1.0 / 240.0
 const SAVE_PATH := "user://summit_line.cfg"
 const COMBO_WINDOW := 2.6
+const FIRST_LINE_END_Z := 274.0  # Past the M knuckle; wait for snow contact.
+const DEFAULT_SPAWN := 2
 const SPAWN_SPEEDS := [0.0, 4.0, 8.0, 12.0, 16.0]
 const ASSIST_NAMES := ["PRO", "NORMAL", "EASY"]
 const QUALITY_NAMES := ["LOW", "MEDIUM", "HIGH"]
@@ -71,7 +73,11 @@ var best_trick_pts := 0
 var has_marker := false
 var marker_pos := Vector3.ZERO
 var marker_yaw := 0.0
-var spawn_i := 2
+var line_practice: bool:
+	get: return _line_end_z > 0.0
+var _line_end_z := 0.0
+var _park_setup := {}
+var spawn_i := DEFAULT_SPAWN
 var spawn_switch := false
 var assist := 0
 var quality := 2
@@ -624,9 +630,55 @@ func _build_world(m: int) -> void:
 
 # ------------------------------------------------------------ game flow --
 
-func _reset_run() -> void:
+## A short attempt borrows the Park world, not its markers or last-run slot.
+## Keep the player's setup across retries, playback, and the return to title.
+func _prepare_line(end_z: float) -> void:
+	if mode == Mode.PARK and end_z > 0.0:
+		if not line_practice:
+			_park_setup = {"speed": spawn_i, "switch": spawn_switch, "marker": has_marker,
+				"pos": marker_pos, "yaw": marker_yaw, "replay": last_replay, "jumps": jump_log}
+		_line_end_z = end_z
+		jump_log = []
+		spawn_i = DEFAULT_SPAWN
+		spawn_switch = false
+		has_marker = false
+		marker_pos = Vector3.ZERO
+		marker_yaw = 0.0
+		last_replay = null
+	elif line_practice:
+		_line_end_z = 0.0
+		spawn_i = _park_setup.speed
+		spawn_switch = _park_setup.switch
+		has_marker = _park_setup.marker
+		marker_pos = _park_setup.pos
+		marker_yaw = _park_setup.yaw
+		last_replay = _park_setup.replay
+		jump_log = _park_setup.jumps
+		_park_setup.clear()
+	else:
+		has_marker = false
+		return
+	paused = false
+	hud.show_pause(false)
+	hud.set_jumps(jump_log)
+	skier.assist = assist
+	hud.set_assist(ASSIST_NAMES[assist])
+	hud.set_line_practice(line_practice)
+	course.set_first_line_visible(line_practice)
+	cam.first_line = line_practice
+
+
+func _retry_line() -> void:
+	_reset_run(FIRST_LINE_END_Z)
+	_start_countdown()
+	_go()  # Standard Park launch, without waiting for the three beeps.
+	cam.snap()
+
+
+func _reset_run(line_end_z := 0.0) -> void:
 	cam.make_current()
 	_end_recording()
+	_prepare_line(line_end_z)
 	_play = null
 	skier.physics_revision = Skier.PHYSICS_REVISION
 	skier.legacy_brake = false
@@ -646,7 +698,6 @@ func _reset_run() -> void:
 	combo_t = 0.0
 	best_trick = ""
 	best_trick_pts = 0
-	has_marker = false
 	checkpoint_z = START_Z
 	_start_args = []
 	_shaped_l = Vector2.ZERO
@@ -724,7 +775,8 @@ func _go() -> void:
 		_start_args = [skier.pos, START_YAW, spd, switch, Replay.sample(skier)]
 		skier.respawn(skier.pos, START_YAW, spd, switch)
 	_begin_recording()
-	hud.countdown("GO" if mode == Mode.RACE else "DROP IN")
+	if not line_practice:
+		hud.countdown("GO" if mode == Mode.RACE else "DROP IN")
 	sfx.play("go", -4.0)
 
 
@@ -737,6 +789,8 @@ func _begin_recording() -> void:
 		"start": _start_args, "checkpoint_z": checkpoint_z, "next_gate": next_gate,
 		"has_marker": has_marker, "marker_pos": marker_pos, "marker_yaw": marker_yaw,
 		"date": Time.get_datetime_string_from_system()}
+	if line_practice:
+		_rec.header.first_line_end_z = _line_end_z
 	_run_tick = 0
 
 
@@ -746,6 +800,10 @@ func _end_recording() -> void:
 		return
 	if _rec.length > 0:
 		last_replay = _rec
+		if line_practice and _record_path == "":
+			# F5 can save this attempt explicitly. Keep last.replay intact.
+			_rec = null
+			return
 		var err := _rec.save(_record_path if _record_path != "" else LAST_REPLAY)
 		if err != OK:
 			push_error("Could not save replay: " + error_string(err))
@@ -768,9 +826,10 @@ func _run_event(name: String) -> void:
 			if state == State.COUNTDOWN:
 				_preview_stance()
 		"assist":
-			assist = (assist + 1) % ASSIST_NAMES.size()
-			skier.assist = assist
-			hud.set_assist(ASSIST_NAMES[assist])
+			skier.assist = (skier.assist + 1) % ASSIST_NAMES.size()
+			if not line_practice or _play == null:
+				assist = skier.assist
+			hud.set_assist(ASSIST_NAMES[skier.assist])
 			if _play == null:
 				_save_config()
 
@@ -781,13 +840,15 @@ func start_replay(r: Replay) -> void:
 	if int(h.mode) != mode:
 		mode = int(h.mode)
 		_build_world(mode)
-	_reset_run()
+	_reset_run(float(h.get("first_line_end_z", 0.0)))
 	# Files from before the speed-check update omit the physics revision.
 	skier.physics_revision = int(h.get("physics", 1))
 	skier.legacy_brake = skier.physics_revision < 2
-	assist = int(h.assist)
-	skier.assist = assist
-	hud.set_assist(ASSIST_NAMES[assist])
+	# Watching a saved practice attempt should not change the next retry's assist.
+	skier.assist = int(h.assist)
+	if not line_practice:
+		assist = skier.assist
+	hud.set_assist(ASSIST_NAMES[skier.assist])
 	spawn_i = int(h.spawn_i)
 	spawn_switch = bool(h.spawn_switch)
 	checkpoint_z = float(h.checkpoint_z)
@@ -823,17 +884,19 @@ func _frame_replay_side() -> void:
 
 
 func save_replay_copy() -> void:
-	if last_replay == null:
+	var run := _rec if line_practice and _rec != null else last_replay
+	if run == null or run.length == 0:
 		hud.message("NO RUN TO SAVE", Color(1.0, 0.6, 0.5), 1.2)
 		return
 	var stamp := Time.get_datetime_string_from_system().replace(":", "-")
-	var path := "%s/run_%s.replay" % [REPLAY_DIR, stamp]
-	var err := last_replay.save(path)
+	var prefix := "first_line" if line_practice else "run"
+	var path := "%s/%s_%s.replay" % [REPLAY_DIR, prefix, stamp]
+	var err := run.save(path)
 	if err != OK:
 		hud.message("REPLAY SAVE FAILED", Color(1.0, 0.6, 0.5), 1.2)
 		push_error("Could not save replay: " + error_string(err))
 		return
-	hud.message("REPLAY SAVED", Color(0.6, 0.85, 1.0), 1.2)
+	hud.message("FIRST LINE SAVED" if line_practice else "REPLAY SAVED", Color(0.6, 0.85, 1.0), 1.2)
 	print("saved replay ", ProjectSettings.globalize_path(path))
 
 
@@ -852,6 +915,18 @@ func _finish() -> void:
 		hud.show_finish(race_time, penalty, bonus, final_t, prev_best, record, gates_passed, course.gates.size(), top_speed)
 	else:
 		_bank_combo()
+		if line_practice:
+			# End on the exact terminal input tick, not after the player has
+			# spent time looking at the results. Never update full-run records.
+			_end_recording()
+			_play = null
+			skier.assist = assist
+			hud.set_assist(ASSIST_NAMES[assist])
+			hud.show_park_finish(score, 0, false, best_trick, best_trick_pts, skier.is_crashed)
+			if not skier.is_crashed:
+				sfx.play("finish", -3.0)
+			orbit_t = 2.0
+			return
 		var record := score > best_score
 		var prev := best_score
 		if record:
@@ -899,7 +974,8 @@ func _bank_combo() -> void:
 	score += total
 	if combo_n > 1:
 		hud.message("COMBO ×%d   +%s" % [combo_n, Hud.fmt_int(total)], Color(1.0, 0.85, 0.3), 1.6)
-		sfx.play("bonus", -4.0, 0.9)
+		if not (line_practice and state == State.FINISHED):
+			sfx.play("bonus", -4.0, 0.9)
 	combo_pts = 0
 	combo_n = 0
 	combo_t = 0.0
@@ -936,10 +1012,11 @@ func _on_rag_impact(at: Vector3, strength: float) -> void:
 
 func _on_trick(info: Dictionary) -> void:
 	var impact: float = info.get("impact", 3.0)
-	if info.kind == "air":
-		sfx.play("land", linear_to_db(clampf(impact / 8.0, 0.15, 1.0)), randf_range(0.9, 1.1))
-		cam.add_trauma(clampf(impact / 14.0, 0.0, 0.6))
 	var res := Tricks.describe(info)
+	if info.kind == "air":
+		var contact := "clean_land" if mode == Mode.PARK and res.clean else "land"
+		sfx.play(contact, linear_to_db(clampf(impact / 8.0, 0.15, 1.0)), randf_range(0.9, 1.1))
+		cam.add_trauma(clampf(impact / 14.0, 0.0, 0.6))
 	if autopilot:
 		print("TRICK '%s' %d pts air=%.2f spin=%.0f flip=%.2f tilt=%.0f impact=%.1f clean=%s" % [res.name, res.points,
 			float(info.get("air", 0.0)), float(info.get("spin", 0.0)), float(info.get("flip", 0.0)),
@@ -949,19 +1026,28 @@ func _on_trick(info: Dictionary) -> void:
 	if String(res.name) == "" or state != State.RACE:
 		return
 	if mode == Mode.PARK:
+		# The first box counts on a landed exit, not just touching a rail.
+		if line_practice and info.has("rail") and int(info.rail.get("idx", -1)) == 0:
+			hud.line_landings[1] = true
+		# The finish chime owns a final touchdown. Keep the snow contact,
+		# but don't add a trick or combo tone on the same tick.
+		var at_finish := line_practice and skier.grounded and skier.pos.z >= _line_end_z
 		if not bool(info.get("clean", true)) and combo_n > 0:
 			# A sketchy landing breaks the chain; the saved trick starts a new one.
 			hud.message("SKETCHY — COMBO BROKEN", Color(1.0, 0.75, 0.3), 1.6)
 			combo_pts = 0
 			combo_n = 0
 			combo_t = 0.0
-			sfx.play("miss", -9.0)
+			if not at_finish:
+				sfx.play("miss", -9.0)
 		combo_pts += int(res.points)
 		combo_n += 1
 		combo_t = COMBO_WINDOW
 		hud.trick_popup(res.name, int(res.points), bool(res.clean))
 		hud.combo(combo_pts, combo_n)
-		sfx.play("bonus", -8.0, 1.0 + combo_n * 0.06)
+		# A recovery still earns its points. Don't ring a win over a broken chain.
+		if res.clean and not at_finish:
+			sfx.play("bonus", -8.0, 1.0 + combo_n * 0.06)
 		if int(res.points) > best_trick_pts:
 			best_trick_pts = int(res.points)
 			best_trick = res.name
@@ -1000,6 +1086,11 @@ func _on_jump_report(info: Dictionary) -> void:
 	# Pop timing against the lip, in seconds: negative is early (popped on
 	# the ramp), positive is late (popped after the skis left the lip).
 	var lip := lip_near(info.pos) if info.source == "ground" else NAN
+	if line_practice and state == State.RACE and info.result in ["clean", "sketchy"]:
+		if lip == terrain.features[0].lip:
+			hud.line_landings[0] = true
+		elif lip == terrain.features[3].lip:
+			hud.line_landings[2] = true
 	info["lip_dist"] = info.pos.z - lip if not is_nan(lip) else NAN
 	var timing := NAN
 	if float(info.pop) >= 0.0 and not is_nan(lip):
@@ -1146,7 +1237,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventJoypadMotion or event is InputEventJoypadButton:
 		if not _route_pad(event):
 			return
-	elif event.is_action_pressed("pause") or (state == State.TITLE and event.is_action_pressed("start")):
+	elif event.is_action_pressed("pause") or (state == State.TITLE and event.is_action_pressed("start")) \
+			or ((line_practice or (state == State.TITLE and mode == Mode.PARK)) and event.is_action_pressed("respawn")):
 		_using_pad = false
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_F11:
 		var fs := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
@@ -1175,7 +1267,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("telemetry"):
 		hud.toggle_telemetry()
 		return
-	if event.is_action_pressed("replay_view"):
+	var line_review := line_practice and state == State.FINISHED and event.is_action_pressed("replay_view")
+	if event.is_action_pressed("replay_view") and not line_review:
 		if _play != null and _film == "" and _camview.is_empty():
 			if _side_cam.current:
 				cam.make_current()
@@ -1186,7 +1279,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("replay_save"):
 		save_replay_copy()
 		return
-	if event.is_action_pressed("replay_watch"):
+	if event.is_action_pressed("replay_watch") or line_review:
 		if _play != null:
 			_reset_run()
 			_enter_title()
@@ -1218,6 +1311,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_tree().quit()
 		elif event.is_action_pressed("mode_switch"):
 			_switch_mode()
+		elif mode == Mode.PARK and event.is_action_pressed("respawn"):
+			_retry_line()
 		elif event.is_action_pressed("start"):
 			_start_countdown()
 		return
@@ -1231,6 +1326,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		hud.show_pause(false)
 		_reset_run()
 		_enter_title()
+	elif line_practice and not paused:
+		if event.is_action_pressed("respawn"):
+			_retry_line()
+		# This is a fixed start. Marker, stance and speed belong to full Park.
 	elif paused or _play != null:
 		return  # A pause or replay ignores gameplay input.
 	elif event.is_action_pressed("respawn") and state == State.RACE:
@@ -1328,6 +1427,8 @@ func _process(delta: float) -> void:
 		_frame_replay_side()
 
 	var end_z := Terrain.PARK_END if mode == Mode.PARK else Terrain.COURSE_LEN
+	if line_practice:
+		end_z = _line_end_z
 	hud.update_race(race_time, penalty, bonus, skier.speed * 3.6, gates_passed, gates_missed,
 			course.gates.size(), clampf(skier.pos.z / end_z, 0.0, 1.0), delta)
 	hud.update_park(score, combo_t / COMBO_WINDOW, float(SPAWN_SPEEDS[spawn_i]) * 3.6, has_marker, spawn_switch)
@@ -1416,6 +1517,12 @@ func _read_controls(dt := SUBSTEP) -> void:
 func _race_logic(delta: float, previous: Vector3) -> void:
 	if state == State.RACE:
 		top_speed = maxf(top_speed, skier.speed * 3.6)
+	if line_practice:
+		# Let the crash play out briefly. Retry remains available throughout.
+		var bailed := skier.is_crashed and skier.rag_t >= 1.3
+		if state == State.RACE and (bailed or (skier.grounded and skier.pos.z >= _line_end_z)):
+			_finish()
+		return
 	if state == State.RACE and not skier.is_crashed:
 		var z := skier.pos.z
 		if mode == Mode.RACE:

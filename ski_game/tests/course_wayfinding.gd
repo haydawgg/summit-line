@@ -70,11 +70,14 @@ func _run() -> void:
 					and a.z - label.position.z < 22.0 and absf(label.position.x - a.x) < 6.0),
 				"Missing approach cue: " + String(rail.name))
 	_check(boards.size() == 2 * count and corridors.size() == count, "Expect one sign and corridor per feature")
+	_test_first_line(park, boards)
 	park.free()
 
 	var race := Course.new()
 	root.add_child(race)
 	race.build(Terrain.new(false))
+	race.set_first_line_visible(true)
+	_check(not race.has_node("FirstLine"), "Practice route leaked into Race")
 	_check(race.gates.size() == 36, "Gate layout changed")
 	for gate in race.gates:
 		_check(race.get_children().any(func(n: Node):
@@ -84,3 +87,59 @@ func _run() -> void:
 	print("Wayfinding: %d park features, %d race gates: %s" % [count, race.gates.size(), "FAILED" if failed else "passed"])
 	race.free()
 	quit(1 if failed else 0)
+
+
+func _test_first_line(park: Course, boards: Array[Label3D]) -> void:
+	var t := park.terrain
+	var features := t.features.duplicate(true)
+	var rails := t.rails.duplicate(true)
+	park.set_first_line_visible(false)
+	_check(not park.has_node("FirstLine"), "Regular Park built practice scenery")
+	park.set_first_line_visible(true)
+	var guide := park.get_node_or_null("FirstLine") as Node3D
+	_check(guide != null and guide.is_visible_in_tree(), "Missing practice route")
+	if guide == null:
+		return
+	# Check against a clean keyboard run, in downhill z and offset from the
+	# piste centre. No arrows over the table, landing, entry dye or box.
+	var samples := [Vector2(120, -2.4), Vector2(130, -4.4), Vector2(140, -7.1),
+			Vector2(155, -11), Vector2(185, -11), Vector2(195, -9.7),
+			Vector2(215, -4.9), Vector2(235, -0.2), Vector2(245, 0.4)]
+	var targets := ["S", "BOX", "M"]
+	var steps := 0
+	var marks := [0, 0, 0]
+	for node in guide.get_children():
+		if node is MeshInstance3D:
+			var number := node.get_child(0) as Label3D
+			_check(steps < 3 and number.text == "%02d" % (steps + 1)
+					and boards.any(func(label: Label3D):
+						return (label.text == targets[steps] and
+								label.position.distance_to(node.position) < 1.1)),
+					"Practice tab does not match the intended target")
+			steps += 1
+		elif node is Decal:
+			var z: float = node.position.z
+			var d: float = node.position.x - t.center_x(z)
+			_check(node.cull_mask == Course.SNOW_LAYERS and node.basis.z.z > 0.9,
+					"Practice mark aimed uphill or painting the skier")
+			_check(absf(node.position.y - t.height(node.position.x, z)) < 0.15,
+					"Practice mark missed the slope")
+			if z < 84.0:
+				marks[0] += 1
+				_check(absf(node.position.x - t.center_x(-12.0)) < 0.5,
+						"Neutral drop-in needs unnecessary steering")
+				continue
+			_check((z > 116.0 and z < 147.0) or (z > 180.0 and z < 244.0),
+					"Chevrons obscure a feature")
+			marks[1 if z < 147.0 else 2] += 1
+			for i in range(1, samples.size()):
+				var a: Vector2 = samples[i - 1]
+				var b: Vector2 = samples[i]
+				if z >= a.x and z <= b.x:
+					_check(absf(d - remap(z, a.x, b.x, a.y, b.y)) < 0.8, "Missed transfer at %.1f" % z)
+	_check(steps == 3 and marks.min() >= 2, "Incomplete S → box → M route")
+	park.set_first_line_visible(false)
+	_check(not guide.is_visible_in_tree(), "Practice route stayed visible")
+	park.set_first_line_visible(true)
+	_check(guide.is_visible_in_tree() and park.get_node("FirstLine") == guide, "Retry rebuilt the route")
+	_check(features == t.features and rails == t.rails, "Guide changed the course")

@@ -2959,6 +2959,20 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 			hand_l = sh_l + (hand_l + carry - sh_l).limit_length(reach_cap)
 		else:
 			hand_r = sh_r + (hand_r + carry - sh_r).limit_length(reach_cap)
+	# A charged pop off a rising lip: swing the hands in arcs around the
+	# shoulders instead of folding both elbows halfway through the drive.
+	# ground_n stays at the launch normal in flight. A flat hop or roll-off
+	# keeps the quiet carry; reaching for a ski at takeoff skips the sweep.
+	if mode != PosePass.CRASH and airborne and air_t < 0.44:
+		var drive := smoothstep(0.0, 0.12, -ground_n.z) * smoothstep(0.55, 1.0, _extend_amt)
+		drive *= smoothstep(0.0, 0.18, _air_weight - 2.0 * _grab_weight) * (1.0 - smoothstep(0.18, 0.44, air_t))
+		drive *= (1.0 - smoothstep(0.0, 0.28, _grab_weight)) * (1.0 - tuck_s)
+		drive *= 1.0 - smoothstep(0.4, 2.0, maxf(absf(_wx), absf(_wy)))
+		if drive > 0.0:
+			var swing := smoothstep(0.0, 0.18, air_t)
+			var arc := Vector3(0.34, -0.28, -0.32).slerp(Vector3(0.39, 0.17, 0.31), swing)
+			hand_l = hand_l.lerp(sh_l + tb * arc, drive)
+			hand_r = hand_r.lerp(sh_r + tb * Vector3(-arc.x, arc.y, arc.z), drive)
 	# Set the knees before the snow arrives, then carry the arm sweep
 	# through compression. Leave grabs, flips and rail balance in charge.
 	# Apply after the bend-plane history so this cannot steer a later ragdoll.

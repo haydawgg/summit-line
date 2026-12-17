@@ -58,6 +58,7 @@ func _ready() -> void:
 	_sounds["go"] = _tone([1320.0, 1760.0], 0.55, 0.25)
 	_sounds["gate"] = _flap()
 	_sounds["land"] = _thud(0.35)
+	_sounds["clean_land"] = _clean_landing()
 	_sounds["crash"] = _crunch()
 	_sounds["finish"] = _tone([523.25, 659.25, 783.99, 1046.5], 1.8, 0.16)
 	_sounds["miss"] = _tone([220.0, 233.0], 0.35, 0.22)
@@ -278,6 +279,26 @@ func _pop_sound() -> AudioStreamWAV:
 		var env := exp(-t * 22.0) * minf(t / 0.004, 1.0)
 		s[i] = (sin(ph) * 0.7 + lp * 0.9) * env * 0.8
 	return _wav(s)
+
+
+# Two skis pressing into soft snow: a short low pulse under a brush of
+# crystals. One voice in place of the heavy thud, not an extra score tone.
+func _clean_landing() -> AudioStreamWAV:
+	var noise := RandomNumberGenerator.new()
+	noise.seed = 722
+	var samples := PackedFloat32Array()
+	samples.resize(int(0.22 * RATE))
+	var phase := 0.0
+	var brush := 0.0
+	for i in samples.size():
+		var t := float(i) / RATE
+		phase += TAU * (76.0 + 88.0 * exp(-t * 32.0)) / RATE
+		var grain := noise.randf_range(-1.0, 1.0)
+		brush += (grain - brush) * 0.48
+		var body := sin(phase) * 0.48 * exp(-t * 27.0)
+		var snow := (grain - brush) * 0.23 * smoothstep(0.0, 0.018, t) * exp(-t * 19.0)
+		samples[i] = (body + snow) * minf(t / 0.003, 1.0) * (1.0 - smoothstep(0.19, 0.22, t))
+	return _wav(samples)
 
 
 func _thud(amp: float) -> AudioStreamWAV:

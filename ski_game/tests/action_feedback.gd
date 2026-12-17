@@ -7,6 +7,13 @@ var game: Game = preload("res://main.tscn").instantiate()
 var failed := false
 
 
+class ContactSpy extends Sfx:
+	var cues: Array[String] = []
+
+	func play(cue: String, _volume := 0.0, _pitch := 1.0) -> void:
+		cues.append(cue)
+
+
 func _initialize() -> void:
 	_run.call_deferred()
 
@@ -151,7 +158,18 @@ func _drop(yaw: float, tilt: float, impact := 3.0, grab := false) -> void:
 
 func _landings() -> void:
 	var h := game.hud
+	var original := game.sfx
+	var spy := ContactSpy.new()
+	game.sfx = spy
+	var park := game.mode == Game.Mode.PARK
+	_drop(0, 0)
+	_check(spy.cues == (["clean_land", "bonus"] if park else ["land"]), "Wrong clean landing cues")
+	spy.cues.clear()
 	_drop(15, 0)
+	_check(spy.cues == (["land", "miss"] if park else ["land"]), "Conflicting landing cues")
+	_check(not park or (game.combo_n == 1 and game.combo_pts > 0), "Recovery must keep the new points")
+	game.sfx = original
+	spy.free()
 	_check(h.hint_panel.visible and "SKETCHY" in h.hint_title.text and "15°" in h.hint_detail.text, "Missing ski angle")
 	_check(not h.hint_track.visible and not h.rail_meter.visible, "Stale progress on landing")
 	h.update_hints(game.skier, 8.0, true, 2.5)

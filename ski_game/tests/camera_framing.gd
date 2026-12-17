@@ -26,6 +26,7 @@ func _run() -> void:
 	for hz in [30, 60, 144]:
 		_test_landing(hz)
 		_test_carve(hz, reference)
+	_test_first_line()
 	_test_box()
 	game.autopilot = false
 	_test_stop()
@@ -37,6 +38,29 @@ func _run() -> void:
 	game.free()
 	print("Camera framing ", "FAILED" if failed else "passed")
 	quit(1 if failed else 0)
+
+
+func _test_first_line() -> void:
+	# An in-frame point can still be behind the crest. Check actual snow
+	# between the chase eye and each mark from the start and S runout.
+	var cam := game.cam
+	for start in [Vector2(Game.START_Z, 0.0), Vector2(121.0, -2.4)]:
+		_start_chase(start.x, start.y, 10.0, 0.0)
+		var normal := cam.global_transform
+		cam.first_line = true
+		cam.snap()
+		var mark: Vector3 = game.terrain.rails[0].a
+		if start.x == Game.START_Z:
+			mark = game.terrain.course_point(game.terrain.features[0].lip)
+		var clear := cam.is_position_in_frustum(mark)
+		var steps := ceili(cam.global_position.distance_to(mark) * 4.0)
+		for i in steps:
+			var p := cam.global_position.lerp(mark, float(i) / steps)
+			clear = clear and p.y > game.terrain.height(p.x, p.z)
+		_check(clear, "First Line takeoff or ride-on hidden behind snow at %.1f" % start.x)
+		cam.first_line = false
+		cam.snap()
+		_check(cam.global_transform.is_equal_approx(normal), "Practice lift leaked into Park")
 
 
 func _test_landing(hz: int) -> void:
