@@ -5,6 +5,7 @@ extends RefCounted
 ## physics actually did.
 
 
+const GRAB_MIN_HOLD := 0.25  # seconds of uninterrupted grip
 const RAIL_CLEAN_ENTRY := 30.0  # degrees; mounts above this are sketchy
 
 
@@ -76,7 +77,7 @@ static func describe(info: Dictionary) -> Dictionary:
 		pts += 90.0
 	var gnames: Array[String] = []
 	for g in info.get("grabs", []):
-		if float(g[1]) >= 0.25:
+		if float(g[1]) >= GRAB_MIN_HOLD:
 			gnames.append(String(g[0]))
 			pts += 120.0 + minf(float(g[1]), 2.0) * 120.0
 	if not gnames.is_empty():

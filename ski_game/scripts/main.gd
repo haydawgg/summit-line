@@ -540,6 +540,7 @@ func _reset_run() -> void:
 	cam.make_current()
 	_end_recording()
 	_play = null
+	skier.physics_revision = Skier.PHYSICS_REVISION
 	skier.legacy_brake = false
 	_accumulator = 0.0
 	race_time = 0.0
@@ -643,7 +644,8 @@ func _go() -> void:
 
 func _begin_recording() -> void:
 	_rec = Replay.new()
-	_rec.header = {"physics": 2, "mode": mode, "assist": assist, "spawn_i": spawn_i, "spawn_switch": spawn_switch,
+	_rec.header = {"physics": skier.physics_revision, "mode": mode, "assist": assist,
+		"spawn_i": spawn_i, "spawn_switch": spawn_switch,
 		"start": _start_args, "checkpoint_z": checkpoint_z, "next_gate": next_gate,
 		"has_marker": has_marker, "marker_pos": marker_pos, "marker_yaw": marker_yaw,
 		"date": Time.get_datetime_string_from_system()}
@@ -692,7 +694,8 @@ func start_replay(r: Replay) -> void:
 		_build_world(mode)
 	_reset_run()
 	# Files from before the speed-check update omit the physics revision.
-	skier.legacy_brake = int(h.get("physics", 1)) < 2
+	skier.physics_revision = int(h.get("physics", 1))
+	skier.legacy_brake = skier.physics_revision < 2
 	assist = int(h.assist)
 	skier.assist = assist
 	hud.set_assist(ASSIST_NAMES[assist])
@@ -1259,7 +1262,8 @@ func _film_camera() -> void:
 ## single axes.
 static func shape_stick(raw: Vector2, dead: float, curve := STICK_CURVE) -> Vector2:
 	var mag := raw.length()
-	if mag <= dead:
+	# Vector2 sensor samples round to float32, including on the boundary.
+	if mag <= dead or is_equal_approx(mag, dead):
 		return Vector2.ZERO
 	var scaled := clampf((mag - dead) / (1.0 - dead), 0.0, 1.0)
 	return raw / mag * pow(scaled, curve)
@@ -1274,11 +1278,18 @@ func _read_controls(dt := SUBSTEP) -> void:
 	if autopilot:
 		_autopilot()
 		return
-	# Shape the sticks so the centre is fine and keyboard keys ramp in smoothly.
-	var raw_l := Vector2(Input.get_axis("lower_left", "lower_right"), Input.get_axis("lower_back", "lower_fwd"))
-	var raw_r := Vector2(Input.get_axis("upper_left", "upper_right"), Input.get_axis("upper_back", "upper_fwd"))
+	# get_axis applies a dead zone per axis, then shape_stick would apply
+	# another one. Read both axes together and use only the radial zone.
+	var raw_l := Input.get_vector("lower_left", "lower_right", "lower_back", "lower_fwd", 0.0)
+	var raw_r := Input.get_vector("upper_left", "upper_right", "upper_back", "upper_fwd", 0.0)
+	var target_r := shape_stick(raw_r, STICK_DEAD_UPPER)
 	_shaped_l = smooth_stick(_shaped_l, shape_stick(raw_l, STICK_DEAD_LEG), dt)
-	_shaped_r = smooth_stick(_shaped_r, shape_stick(raw_r, STICK_DEAD_UPPER), dt)
+	_shaped_r = smooth_stick(_shaped_r, target_r, dt)
+	if skier.grounded or skier.on_rail:
+		# Ramp into a wind-up but never hold it past the player's release.
+		# Otherwise a simultaneous pop fires ~70 ms before the coil. Leave
+		# flip lean, in-air spotting and the skier's charge/leak rules alone.
+		_shaped_r.x = clampf(_shaped_r.x, minf(0.0, target_r.x), maxf(0.0, target_r.x))
 	skier.in_lx = _shaped_l.x
 	skier.in_ly = _shaped_l.y
 	skier.in_rx = _shaped_r.x
