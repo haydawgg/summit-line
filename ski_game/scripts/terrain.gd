@@ -86,6 +86,7 @@ var _workers: Array[Terrain] = []
 var _chunk_count := 0
 # Park features overlapping each FEATURE_BIN metres of z, for quick lookup.
 const FEATURE_BIN := 20.0
+const NORMAL_STEP := 0.4
 var _feature_bins: Array[PackedInt32Array] = []
 
 
@@ -232,8 +233,12 @@ func _bin_features() -> void:
 		_feature_bins[b] = PackedInt32Array()
 	for i in features.size():
 		var f := features[i]
-		var b0 := maxi(int((float(f.z0) - Z_MIN) / FEATURE_BIN), 0)
-		var b1 := mini(int((float(f.z1) - Z_MIN) / FEATURE_BIN), _feature_bins.size() - 1)
+		# Both height and normal use this broad phase. Include the lip stencil
+		# even for features narrower than it or right at a bin boundary.
+		var z0 := minf(float(f.z0), float(f.lip) - NORMAL_STEP)
+		var z1 := maxf(float(f.z1), float(f.lip) + NORMAL_STEP)
+		var b0 := maxi(int((z0 - Z_MIN) / FEATURE_BIN), 0)
+		var b1 := mini(int((z1 - Z_MIN) / FEATURE_BIN), _feature_bins.size() - 1)
 		for b in range(b0, b1 + 1):
 			_feature_bins[b].append(i)
 
@@ -422,20 +427,23 @@ func _layout_park() -> void:
 
 
 func normal(x: float, z: float) -> Vector3:
-	var e := 0.4
+	var e := NORMAL_STEP
 	var hl := height(x - e, z)
 	var hr := height(x + e, z)
 	var back := e
 	var front := e
 	# Never average the approach and deck across a sharp takeoff lip.
 	if park:
-		for f in features:
-			var dz := float(f.lip) - z
-			if absf(dz) < e and absf(x - center_x(z) - float(f.d)) < float(f.w) * 0.5 + float(f.fall):
-				if dz >= 0.0:
-					front = dz
-				else:
-					back = -dz
+		var bin := int((z - Z_MIN) / FEATURE_BIN)
+		if bin >= 0 and bin < _feature_bins.size():
+			for i in _feature_bins[bin]:
+				var f := features[i]
+				var dz := float(f.lip) - z
+				if absf(dz) < e and absf(x - center_x(z) - float(f.d)) < float(f.w) * 0.5 + float(f.fall):
+					if dz >= 0.0:
+						front = dz
+					else:
+						back = -dz
 	var hd := height(x, z - back)
 	var hu := height(x, z + front)
 	return Vector3((hl - hr) / (2.0 * e), 1.0, (hd - hu) / (front + back)).normalized()

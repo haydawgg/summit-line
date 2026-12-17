@@ -7,6 +7,8 @@ const CAPACITY := 40
 const INTERVAL := 1.0 / 60.0
 const LIFETIME := 0.60
 
+static var _packet_mesh: ArrayMesh
+
 var _material := ShaderMaterial.new()
 var _last := -1.0
 var _next := 0
@@ -28,14 +30,42 @@ func _init() -> void:
 	_material.set_shader_parameter("grain", texture)
 	_material.set_shader_parameter("lifetime", LIFETIME)
 	_material.set_shader_parameter("packet", float(PACKET))
-	var quad := QuadMesh.new()
-	quad.material = _material
+	if not _packet_mesh:
+		_packet_mesh = _make_packet_mesh()
+	material_override = _material
 	multimesh = MultiMesh.new()
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
 	multimesh.use_custom_data = true
-	multimesh.mesh = quad
-	multimesh.instance_count = CAPACITY * PACKET
+	multimesh.mesh = _packet_mesh
+	multimesh.instance_count = CAPACITY
 	clear()
+
+
+# A packet's cards share one birth time, ski basis and velocity. Bake their
+# local IDs into UV2 so that one MultiMesh entry can stamp all twelve at once.
+static func _make_packet_mesh() -> ArrayMesh:
+	var card := QuadMesh.new().get_mesh_arrays()
+	var vertices := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var slots := PackedVector2Array()
+	var indices := PackedInt32Array()
+	for slot in PACKET:
+		var first := vertices.size()
+		vertices.append_array(card[Mesh.ARRAY_VERTEX])
+		uvs.append_array(card[Mesh.ARRAY_TEX_UV])
+		for _vertex in card[Mesh.ARRAY_VERTEX]:
+			slots.append(Vector2(slot, 0))
+		for index: int in card[Mesh.ARRAY_INDEX]:
+			indices.append(first + index)
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = vertices
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_TEX_UV2] = slots
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
 
 
 func clear() -> void:
@@ -69,11 +99,10 @@ func sample(t: float, origin: Vector3, skis: Basis, velocity: Vector3, turn: flo
 		clear()
 	var stamp := Transform3D(skis, origin)
 	var data := Color(t, power, motion.x, motion.z)
-	for i in PACKET:
-		multimesh.set_instance_transform(_next + i, stamp)
-		multimesh.set_instance_custom_data(_next + i, data)
-	_next = (_next + PACKET) % multimesh.instance_count
-	multimesh.visible_instance_count = mini(multimesh.visible_instance_count + PACKET, multimesh.instance_count)
+	multimesh.set_instance_transform(_next, stamp)
+	multimesh.set_instance_custom_data(_next, data)
+	_next = (_next + 1) % CAPACITY
+	multimesh.visible_instance_count = mini(multimesh.visible_instance_count + 1, CAPACITY)
 	# Cover the last 0.6 s of travel plus the shader's ballistic offsets.
 	custom_aabb = AABB(origin - Vector3.ONE * 42.0, Vector3.ONE * 84.0)
 	_last = t

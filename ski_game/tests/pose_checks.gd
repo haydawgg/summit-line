@@ -662,8 +662,17 @@ static func skin_and_mode_checks(s: Skier) -> Dictionary:
 	errs["skin_binds"] = 0.0 if binds_ok else 1.0
 	# Renderer switch toggles skinned and segmented parts and restores.
 	var before: String = s.rig_mode
+	s.set_rig_mode("segmented")
+	Core.capture(s, "grab_mute")
 	s.set_rig_mode("skeletal")
+	# Switching between visual frames must immediately show this pose, not rest.
 	var visible_ok := true
+	if skeleton_ok:
+		for i in BONE_NAMES.size():
+			var actual := s._rig_skeleton.get_bone_global_pose(i)
+			var expected: Transform3D = s.rig_pose[BONE_NAMES[i]]
+			if not actual.is_equal_approx(expected):
+				visible_ok = false
 	for key in s._RIG_HIDE:
 		if s.m.has(key) and (s.m[key] as MeshInstance3D).visible:
 			visible_ok = false
@@ -817,7 +826,7 @@ static func run_suite(s: Skier, opts := {}) -> Dictionary:
 		var sv: float = float(skin.errors[k])
 		if sv > 0.0005:
 			failures.append("skin/mode %s: %.5f" % [k, sv])
-	# Pose CPU cost (headless, includes skeleton update).
+	# Pose CPU cost (headless, default segmented rider).
 	Core.capture(s, "grab_mute")
 	var t0 := Time.get_ticks_usec()
 	for i in 600:

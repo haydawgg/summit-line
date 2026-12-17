@@ -24,9 +24,10 @@ void vertex() {
 	float power = abs(INSTANCE_CUSTOM.y);
 	float side = sign(INSTANCE_CUSTOM.y);
 	vec2 motion = INSTANCE_CUSTOM.zw;
-	float index = float(INSTANCE_ID);
+	// Reconstruct the original card ID in the packet ring for identical scatter.
+	float slot = UV2.x;
+	float index = float(INSTANCE_ID) * packet + slot;
 	vec3 rnd = scatter(index + fract(INSTANCE_CUSTOM.x) * 57.0);
-	float slot = mod(index, packet);
 	mist = 1.0 - step(3.0, slot);
 	float layer = slot == 1.0 ? 0.42 : 1.0;
 	float life = age / (lifetime * mix(0.58, 1.0, rnd.x));
