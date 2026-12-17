@@ -59,6 +59,7 @@ var count_n := 0
 var respawn_t := -1.0
 var orbit_t := -1.0
 var best_time := -1.0
+var pace := RacePace.new()
 var best_score := 0
 var checkpoint_z := START_Z
 var top_speed := 0.0
@@ -689,6 +690,8 @@ func _reset_run(line_end_z := 0.0) -> void:
 	next_gate = 0
 	gates_passed = 0
 	gates_missed = 0
+	if mode == Mode.RACE:
+		pace.begin(course.gates.size())
 	respawn_t = -1.0
 	orbit_t = -1.0
 	top_speed = 0.0
@@ -907,12 +910,19 @@ func _finish() -> void:
 	skier.cancel_pop()
 	if mode == Mode.RACE:
 		var final_t := race_time + penalty - bonus
-		var record := best_time < 0.0 or final_t < best_time
+		# Watching somebody else's finish, or launching partway down the
+		# course for a capture, must not replace the player's personal record.
+		var eligible: bool = _play == null and not autopilot and _rec != null \
+				and _rec.header.checkpoint_z == START_Z and pace.splits.size() == course.gates.size()
+		var improved := pace.finish(final_t, eligible)
+		var record := eligible and (best_time < 0.0 or final_t < best_time)
 		var prev_best := best_time
 		if record:
 			best_time = final_t
+		if record or improved:
 			_save_config()
-		hud.show_finish(race_time, penalty, bonus, final_t, prev_best, record, gates_passed, course.gates.size(), top_speed)
+		hud.show_finish(race_time, penalty, bonus, final_t, prev_best, record, gates_passed,
+				course.gates.size(), top_speed, pace, improved, _play != null)
 	else:
 		_bank_combo()
 		if line_practice:
@@ -1429,8 +1439,11 @@ func _process(delta: float) -> void:
 	var end_z := Terrain.PARK_END if mode == Mode.PARK else Terrain.COURSE_LEN
 	if line_practice:
 		end_z = _line_end_z
-	hud.update_race(race_time, penalty, bonus, skier.speed * 3.6, gates_passed, gates_missed,
-			course.gates.size(), clampf(skier.pos.z / end_z, 0.0, 1.0), delta)
+	hud.update_race(race_time, penalty, bonus, skier.speed * 3.6,
+			clampf(skier.pos.z / end_z, 0.0, 1.0), delta)
+	if mode == Mode.RACE and hud.race_box.visible:
+		hud.race_panel.follow(pace, course.gates, next_gate, gates_missed, skier,
+				hud.hints_enabled and _play == null, delta)
 	hud.update_park(score, combo_t / COMBO_WINDOW, float(SPAWN_SPEEDS[spawn_i]) * 3.6, has_marker, spawn_switch)
 	hud.update_overlay(skier)
 	var live := (state == State.COUNTDOWN or state == State.RACE) and not autopilot and _play == null
@@ -1538,7 +1551,8 @@ func _race_logic(delta: float, previous: Vector3) -> void:
 				var advance := travel.dot(along)
 				if advance > 0.0:
 					offset -= travel * clampf(past / advance, 0.0, 1.0)
-				if absf(offset.dot(Vector3.UP.cross(along))) <= Course.GATE_HALF + 0.35:
+				var clear := absf(offset.dot(Vector3.UP.cross(along))) <= RacePace.HALF_WINDOW
+				if clear:
 					gates_passed += 1
 					sfx.play("gate", -2.0, randf_range(0.9, 1.15))
 				else:
@@ -1546,6 +1560,7 @@ func _race_logic(delta: float, previous: Vector3) -> void:
 					penalty += MISS_PENALTY
 					hud.message("MISSED GATE   +%.1f s" % MISS_PENALTY, Color(1.0, 0.45, 0.4), 1.5)
 					sfx.play("miss", -6.0)
+				pace.cross(next_gate, clear, race_time + penalty - bonus)
 				checkpoint_z = g.z
 				next_gate += 1
 			if z >= Terrain.COURSE_LEN:
@@ -2065,6 +2080,7 @@ func _load_best() -> void:
 	var cf := ConfigFile.new()
 	if cf.load(SAVE_PATH) == OK:
 		best_time = cf.get_value("race", "best", -1.0)
+		pace.load_best(cf.get_value("race", RacePace.SAVE_KEY, PackedFloat64Array()))
 		best_score = cf.get_value("park", "best", 0)
 		quality = clampi(cf.get_value("settings", "quality", quality), 0, QUALITY_NAMES.size() - 1)
 		hud.blur_enabled = cf.get_value("settings", "speed_blur", hud.blur_enabled)
@@ -2082,6 +2098,8 @@ func _save_config() -> void:
 	var cf := ConfigFile.new()
 	cf.load(SAVE_PATH)
 	cf.set_value("race", "best", best_time)
+	if not pace.best.is_empty():
+		cf.set_value("race", RacePace.SAVE_KEY, pace.best)
 	cf.set_value("park", "best", best_score)
 	cf.set_value("settings", "quality", quality)
 	cf.set_value("settings", "speed_blur", hud.blur_enabled)

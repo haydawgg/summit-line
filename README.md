@@ -61,6 +61,14 @@ Start with A or Start on any connected controller. If the active controller disc
 
 Pop from a rail to hop or wind up a switch-up. Qualifying grabs into, over and out of the slide count as one line when you land; a straight hop no longer earns a switch-up. Rails ring and boxes thrum, and the scrape roughens toward the leaning side as you lose balance.
 
+## Racing your own pace
+
+Choose **Giant Slalom** with Tab or LB / RB. Press **Space / A** to race. The top-left card counts down to the next red or blue gate. With hints on (**H / R3**), the dot shows where your current heading would cross its plane. Keep it between the two posts. An amber dot is outside; it won't steer for you.
+
+Each mark is a gate. On your first run the card shows your time at the last crossing, including penalties and trick credits. Finish to set a reference. On later runs a negative split means you're ahead of that run at the same gate. The reference is **one complete run**, not a collection of fast sections.
+
+At the finish compare four nine-gate sectors. **VS PACE** is the time gained or lost in that sector alone; the last one includes the run to the finish banner. Press **Space / A** to race again. A faster full run replaces the reference on the next attempt. Older best times stay on file even if they have no splits. Watching a replay won't set a record.
+
 ## First Line practice
 
 On the Park title screen, press **R** on keyboard or **Y** on gamepad for a short practice run. Follow the teal arrows: **small jump → ride-on box on skier’s right → medium jump**. You can miss a feature and keep going; the results show which ones you landed. H / R3 toggles technique hints without adding steering or balance assist.
@@ -89,6 +97,8 @@ engine/Godot_v4.8-stable_win64_console.exe --headless --path ski_game --script r
 ```
 
 The checks replay the first park jump at 60, 75 and 144 Hz against the same 240 Hz simulation, and verify that a recorded run (including a mid-run respawn event) saved to disk and played back matches the original state exactly. They also cover stick shaping (radial dead zone, response curve, frame-rate-independent smoothing), pop charging, spin-release timing (released near the lip, leaked early, and twisted when held through takeoff), pumping absorbed compressions and landings, graded landings (clean, sketchy stagger/combo break and edge catch), per-ski snow following (lip clearance, local-normal roll and independent ski heights), rail style (entry angle scrub and balance jolt, sideways-entry bail, approach anticipation, pretzel-out and switch-up re-lock), grab contact, kink rails, box and rail impacts, ragdoll ground contact along limbs, skis and poles, graphics presets, animation drivers, and that exactly one terrain detail level is drawn per tile with full detail under the skier.
+
+`race_pacing.gd` checks slanted gates, adjusted sectors, input toggles, full-run replay and retry isolation. Run it with `godot --headless --path ski_game --script res://tests/race_pacing.gd`.
 
 Targeted Godot headless test scripts in `ski_game/tests/`: `speed_check.gd`, `course_wayfinding.gd`, `camera_framing.gd`, `sound_feedback.gd`, and `hud_onboarding.gd`. Run each in the same way as `regression.gd`.
 
