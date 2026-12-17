@@ -62,6 +62,25 @@ func _run() -> void:
 		_check(not is_zero_approx(r.lane), "Respawn at z=%.0f stayed in the rail/box lane" % z)
 		_check(r.bail < 0.0, "Respawn at z=%.0f bailed after %.2f s (%s)" % [z, r.bail, r.why])
 
+	# Guard future layout changes: sweep the whole Park, then every Race gate.
+	var traps := []
+	for z in range(40, 1420, 6):
+		var r := _respawn_at(float(z))
+		if r.bail >= 0.0:
+			traps.append("%d (%.2f s, %s)" % [z, r.bail, r.why])
+	_check(traps.is_empty(), "Park respawns that bail hands-off: %s" % [traps])
+	game._transition_to(Game.Mode.RACE)
+	while game._switching:
+		await process_frame
+	game._start_countdown()
+	game._go()
+	traps.clear()
+	for g in game.course.gates:
+		var r := _respawn_at(float(g.z) + 2.0)
+		if r.bail >= 0.0:
+			traps.append("gate z=%.0f (%.2f s, %s)" % [g.z, r.bail, r.why])
+	_check(traps.is_empty(), "Race respawns that bail hands-off: %s" % [traps])
+
 	game.free()
 	print("Park respawn: %s" % ("passed" if failures == 0 else "%d failed" % failures))
 	quit(1 if failures else 0)

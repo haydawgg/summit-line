@@ -13,6 +13,7 @@ const TAKES := 4  # recorded variations of each noisy one-shot
 const BUS_AMBIENCE := &"Ambience"
 const BUS_SFX := &"Sfx"
 const BUS_UI := &"UI"
+const BUS_MUSIC := &"Music"
 const UI_SOUNDS := ["beep", "go", "finish", "miss", "bonus"]
 const BED_DB := -4.0
 const PAUSE_DB := -9.0
@@ -131,6 +132,33 @@ func _setup_buses() -> void:
 	verb.wet = 0.11
 	AudioServer.add_bus_effect(fx, verb)
 	_add_bus(BUS_UI, -1.0)
+	_add_bus(BUS_MUSIC, -8.0)
+
+
+var _bus_base := {}
+
+
+## Player volume, 0..1, on top of each bus's mixed level. Effects covers the
+## ambience bed, one-shots and UI sounds; master scales everything.
+func set_volume(group: String, level: float) -> void:
+	match group:
+		"master":
+			_set_bus(&"Master", level)
+		"effects":
+			for b in [BUS_AMBIENCE, BUS_SFX, BUS_UI]:
+				_set_bus(b, level)
+		"music":
+			_set_bus(BUS_MUSIC, level)
+
+
+func _set_bus(bus_name: StringName, level: float) -> void:
+	var i := AudioServer.get_bus_index(bus_name)
+	if i < 0:
+		return
+	if not _bus_base.has(bus_name):
+		_bus_base[bus_name] = AudioServer.get_bus_volume_db(i)
+	AudioServer.set_bus_volume_db(i, _bus_base[bus_name] + linear_to_db(maxf(level, 0.001)))
+	AudioServer.set_bus_mute(i, level <= 0.0)
 
 
 func _add_bus(bus_name: StringName, db: float) -> int:

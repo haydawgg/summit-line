@@ -28,6 +28,7 @@ enum St { GROUND, AIR, RAIL, RAGDOLL }
 
 const SnowWake := preload("res://scripts/snow_wake.gd")
 const PHYSICS_REVISION := 4
+const BUTTER_MIN_SPEED := 3.0  # m/s average over the butter
 const G := 9.81
 const MASS := 80.0
 const MU_SNOW := 0.03
@@ -168,6 +169,10 @@ var shifty_amt := 0.0
 var shifty_max := 0.0
 var butter_yaw := 0.0
 var butter_t := 0.0
+var butter_dist := 0.0
+## A butter must travel at this average speed to score; 0 for recordings made
+## before the scoring rule (spinning on the spot used to count).
+var butter_min_speed := BUTTER_MIN_SPEED
 var _pending_rail: Dictionary = {}
 
 var rail_i := -1
@@ -590,6 +595,7 @@ func _step_ground(dt: float) -> void:
 	if absf(butter) > 0.5:
 		butter_yaw += -_rx * 3.4 * absf(butter) * (1.0 - brake_s) * dt
 		butter_t += dt
+		butter_dist += spd * dt
 	elif butter_t > 0.0:
 		_finish_butter()
 
@@ -677,11 +683,13 @@ func _step_ground(dt: float) -> void:
 
 
 func _finish_butter() -> void:
-	if butter_t > 0.35 and absf(butter_yaw) > deg_to_rad(150.0) and state != St.RAGDOLL:
+	var moving := butter_dist >= butter_min_speed * butter_t
+	if butter_t > 0.35 and absf(butter_yaw) > deg_to_rad(150.0) and moving and state != St.RAGDOLL:
 		trick_done.emit({"kind": "butter", "nose": butter >= 0.0,
 			"spin": rad_to_deg(butter_yaw), "time": butter_t, "clean": true})
 	butter_yaw = 0.0
 	butter_t = 0.0
+	butter_dist = 0.0
 
 
 func _takeoff() -> void:
@@ -1527,6 +1535,7 @@ func respawn(p: Vector3, new_yaw: float, spd: float, switch := false) -> void:
 	butter = 0.0
 	butter_t = 0.0
 	butter_yaw = 0.0
+	butter_dist = 0.0
 	wind = 0.0
 	_pending_rail = {}
 	cancel_pop()

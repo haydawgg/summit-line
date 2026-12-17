@@ -14,7 +14,8 @@ var selected := 0
 var active := false
 var picking := false
 var ramp := {}
-# Session records are per size, deliberately not in the full-run save.
+# Goals, best points and tries per size. Saved in the profile, apart from
+# full-run records.
 var stamps := [0, 0, 0, 0]
 var best := [0, 0, 0, 0]
 var tries := [0, 0, 0, 0]
@@ -29,6 +30,17 @@ var _tick := -1
 var _earned := 0
 var _landed_at := 0.0
 var _short := false
+
+
+## Restore saved goals; ignore anything malformed rather than trusting it.
+func load_saved(saved_stamps: Variant, saved_best: Variant, saved_tries: Variant) -> void:
+	for pair in [[saved_stamps, stamps], [saved_best, best], [saved_tries, tries]]:
+		var src = pair[0]
+		var dst: Array = pair[1]
+		if src is Array and src.size() == SIZES.size():
+			for i in SIZES.size():
+				if src[i] is int and src[i] >= 0:
+					dst[i] = src[i]
 
 
 func select(terrain: Terrain, index: int) -> bool:
