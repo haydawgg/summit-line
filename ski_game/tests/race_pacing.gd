@@ -116,8 +116,9 @@ func _run() -> void:
 		game._tick(Game.SUBSTEP)
 		if game.state == Game.State.FINISHED:
 			break
-	var recorded := game._rec
-	game._rec = null
+	var recorded := game.last_replay
+	_check(recorded != null and recorded.length == game._run_tick and game._rec == null,
+			"Slalom replay did not seal on the finish tick")
 	var splits := game.pace.splits.duplicate()
 	_check(splits.size() == 37 and game.gates_passed == 36, "Incomplete slalom")
 	_check(game.best_time == 250 and game.pace.best.is_empty(), "Autopilot took a record")
