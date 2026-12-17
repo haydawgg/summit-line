@@ -28,7 +28,76 @@ func _power(samples: PackedVector2Array, start: int, end: int) -> Vector2:
 	return total / float(end - start)
 
 
+func _rider_samples(s: Skier) -> PackedVector2Array:
+	var fx := Sfx.new()
+	fx._noise.seed = 314159
+	var samples := fx._render_rider(11025, s)
+	fx.free()
+	return samples
+
+
+func _rail_contact() -> void:
+	var s := Skier.new()
+	s.rails = Terrain.new(true).rails
+	s.speed = 8.0
+	s.state = Skier.St.AIR
+	var air := _rider_samples(s)
+	s.state = Skier.St.RAIL
+	var box := s.rails.find_custom(func(r): return r.kind == "box")
+	var kink := s.rails.find_custom(func(r): return r.has("next"))
+	if box < 0 or kink < 0:
+		_check(false, "Missing park box or kink rail")
+		s.free()
+		return
+	s.rail_i = box
+	var deck := _power(_rider_samples(s), 5000, 11025)
+	s.rail_i = kink
+	var tube := _rider_samples(s)
+	var steel := _power(tube, 5000, 11025)
+	_check(minf(deck.x, steel.x) > _power(air, 5000, 11025).x * 2.0, "Rail or box sounds like airtime")
+	_check(steel.y / steel.x > 1.5 * deck.y / deck.x, "Steel should ring brighter than the box deck")
+	_check(_power(tube, 100, 700).x > steel.x * 2.0, "Missing mount knock")
+
+	# Crossing the actual kink should not retrigger the attack. On exit
+	# the resonator must fade to the same wind as an uninterrupted flight.
+	var fx := Sfx.new()
+	fx._noise.seed = 314159
+	var split := fx._render_rider(4000, s)
+	s.rail_i = s.rails[s.rail_i].next
+	split.append_array(fx._render_rider(3025, s))
+	_check(split == tube.slice(0, 7025), "Kink or audio block boundary reset the grind")
+	s.state = Skier.St.AIR
+	var tail := fx._render_rider(4000, s)
+	_check(tail.slice(2000) == air.slice(9025), "Grinding persisted in the air")
+	fx.free()
+
+	s.state = Skier.St.RAIL
+	s.rail_bal = 0.8 * Skier.RAIL_BALANCE_LIMIT
+	var right := _rider_samples(s)
+	s.rail_bal *= -1.0
+	var left := _rider_samples(s)
+	var sides := Vector2.ZERO
+	for i in right.size():
+		sides += right[i] * right[i]
+		if right[i] != Vector2(left[i].y, left[i].x):
+			_check(false, "Balance drift did not mirror the grind")
+			break
+	_check(sides.y > sides.x * 2.0, "Grinding should shift toward the leaning side")
+	_check(_power(right, 5000, 11025).y > steel.y * 2.0, "Missing grit near balance limit")
+	s.speed = 45.0
+	for sample in _rider_samples(s):
+		if not sample.is_finite() or maxf(absf(sample.x), absf(sample.y)) >= 1.0:
+			_check(false, "High-speed rail exceeded stereo headroom")
+			break
+	s.speed = 0.0
+	var stopped := _rider_samples(s)
+	s.state = Skier.St.AIR
+	_check(stopped == _rider_samples(s), "Stationary rail should be quiet")
+	s.free()
+
+
 func _initialize() -> void:
+	_rail_contact()
 	var straight := _render(0.0, 0.0)
 	var left := _render(24.0, 0.0)
 	var right := _render(-24.0, 0.0)

@@ -27,7 +27,7 @@ signal rail_switchup(count: int)
 enum St { GROUND, AIR, RAIL, RAGDOLL }
 
 const SnowWake := preload("res://scripts/snow_wake.gd")
-const PHYSICS_REVISION := 3
+const PHYSICS_REVISION := 4
 const G := 9.81
 const MASS := 80.0
 const MU_SNOW := 0.03
@@ -243,6 +243,14 @@ var _switchup_t := 9.0   # time since a switch-up re-lock
 const SWITCH_TURN_TIME := 0.25
 var _turn_offset := 0.0
 var _turn_time := SWITCH_TURN_TIME
+# Render-only residual between the last flight pose and a magnetic rail catch.
+const RAIL_CATCH_TIME := 0.08
+var _catch_left := 0.0
+var _catch_weight := 0.0
+var _catch_previous := 0.0
+var _catch_offset := Vector3.ZERO
+var _catch_tilt := Quaternion.IDENTITY
+var _catch_focus := Vector3.ZERO
 var _brace := 0.0        # prepare for snow before impact, decay through absorption
 var _rail_leave_t := 9.0 # time since leaving a rail (pretzel-out)
 var _rail_leave_amp := 0.0
@@ -348,7 +356,7 @@ func idle(dt: float) -> void:
 
 
 func step(dt: float) -> void:
-	_previous_focus = focus()
+	_previous_focus = _display_focus()
 	if not is_crashed:
 		_previous_transform = _visual_transform()
 	_t += dt
@@ -615,8 +623,10 @@ func _step_ground(dt: float) -> void:
 			riding_switch = vdir.dot(f) < 0.0
 	# Extending loaded legs pushes the skis along the snow (pump).
 	if controls and not auto_brake and _stagger <= 0.0 and _pump_armed and _tk < 0.25 and _pump >= PUMP_MIN:
-		var vh := Vector3(vel.x, 0.0, vel.z)
-		var push_dir := (vh - n * vh.dot(n)).normalized() if vh.length() > 0.2 else f
+		# Keep the downhill component. Flattening before projection kicks
+		# a diagonal pump sideways on steep landings.
+		var run_dir := vel if physics_revision >= 4 else Vector3(vel.x, 0.0, vel.z)
+		var push_dir := (run_dir - n * run_dir.dot(n)).normalized() if run_dir.length() > 0.2 else f
 		var power := clampf(_pump / PUMP_CAP, 0.0, 1.0)
 		vel += push_dir * (_pump * PUMP_GAIN)
 		_extend_t = 0.0
@@ -913,7 +923,10 @@ func _step_air(dt: float) -> void:
 		_close_jump("crash", {"reason": crash_reason})
 		_crash()
 		return
+	var arrival := pos
 	if _try_rail():
+		if on_rail:
+			_begin_rail_catch(arrival)
 		return
 	var h := terrain.height(pos.x, pos.z)
 	if pos.y <= h:
@@ -1018,6 +1031,11 @@ func _land(h: float) -> void:
 		vel -= lateral * (clampf((yaw_err - 4.0) / 18.0, 0.0, 1.0) * 0.85 * loss)
 	if ski.length() > 0.1:
 		var sk := ski.normalized()
+		if physics_revision >= 4:
+			# _ground_basis projects a horizontal heading onto the snow.
+			# Invert that projection so the first carve starts on the actual
+			# landing edge, not a second projection farther across the hill.
+			sk -= n * (sk.y / maxf(n.y, 0.001))
 		yaw = atan2(sk.x, sk.z)
 	riding_switch = sw
 	state = St.GROUND
@@ -1080,6 +1098,12 @@ func _try_rail() -> bool:
 		# A small ollie or balance loss must clear the magnet before re-entry.
 		if t <= 0.01 or t >= 0.97 or _rail_exit_t > 0.0:
 			continue
+		# A pop must clear the takeoff rail on the way up. The ordinary
+		# approach magnet otherwise pulls even a fully loaded jump back down.
+		var feature := int(r.get("feature", i))
+		var same := not _pending_rail.is_empty() and int(_pending_rail.idx) == feature
+		if physics_revision >= 4 and same and v_up > 0.0:
+			continue
 		if OS.has_feature("debug") and lat.length() < 1.0 and debug_rails:
 			print("rail%d t=%.2f lat=%.2f vert=%.2f vup=%.2f st=%d" % [i, t, lat.length(), vert, v_up, state])
 		if lat.length() < float(r.half_w) + RAIL_MAGNET and vert > (-0.18 if r.kind == "box" else -0.35) and vert < 0.5 and v_up < 2.2:
@@ -1116,8 +1140,14 @@ func _try_rail() -> bool:
 			var skew := sang / (PI * 0.5)
 			rs *= clampf(1.0 - 0.3 * skew, 0.7, 1.0)
 			var entry_deg := rad_to_deg(entry_ang)
-			var feature := int(r.get("feature", i))
-			var same := not _pending_rail.is_empty() and int(_pending_rail.idx) == feature
+			if physics_revision >= 4:
+				# A rail line is one trick, banked only after the exit lands.
+				# Close the current grip, not the whole line, at each mount.
+				if state == St.AIR:
+					_bank_grab()
+				else:
+					grabs = []  # Ride-on: don't reuse a previous snow landing.
+				riding_switch = absf(dyaw) > PI * 0.5
 			if state == St.AIR:
 				_close_jump("rail")
 			cancel_pop()
@@ -1139,14 +1169,25 @@ func _try_rail() -> bool:
 			var flat_dir := Vector3(_rail_dir.x, 0.0, _rail_dir.z).normalized()
 			var rel := rad_to_deg(Vector3(sin(yaw), 0.0, cos(yaw)).signed_angle_to(flat_dir, Vector3.UP))
 			if same:
-				_pending_rail.switchups = int(_pending_rail.switchups) + 1
 				_pending_rail.rel2 = rel
-				_switchup_t = 0.0
+				# Re-locking is not a switch-up unless the hop reversed stance.
+				if physics_revision < 4 or (riding_switch != takeoff_switch and absf(spin_on) >= PI * 0.5):
+					_pending_rail.switchups = int(_pending_rail.switchups) + 1
+					_switchup_t = 0.0
+					if physics_revision >= 4:
+						rail_switchup.emit(int(_pending_rail.switchups))
 			else:
 				_pending_rail = {"idx": feature, "kind": r.kind, "rel": rel, "rel2": rel, "dist": 0.0,
 					"switchups": 0, "spin_on": rad_to_deg(spin_on), "entry_deg": entry_deg,
 					"clean_entry": entry_deg <= RAIL_GRADE_SKETCH}
-			if not _pending_rail.has("entry_deg"):
+			if physics_revision >= 4:
+				# Index the ordered, unique grip list by the leg that earned it.
+				if not same:
+					_pending_rail.grabs_on = grabs.size()
+				_pending_rail.grabs_before_exit = grabs.size()
+				# Keep the worst entry through the line, including any re-lock.
+				entry_deg = maxf(entry_deg, float(_pending_rail.get("entry_deg", 0.0)))
+			if physics_revision >= 4 or not _pending_rail.has("entry_deg"):
 				_pending_rail["entry_deg"] = entry_deg
 				_pending_rail["clean_entry"] = entry_deg <= RAIL_GRADE_SKETCH
 			_rail_switch_cd = 0.0
@@ -1295,10 +1336,11 @@ func _leave_rail(popped: bool) -> void:
 	air_yaw = 0.0
 	air_flip = 0.0
 	air_max_tilt = 0.0
-	grabs = []
+	if physics_revision < 4:
+		grabs = []
 	grab_name = ""
 	shifty_max = 0.0
-	takeoff_switch = false
+	takeoff_switch = physics_revision >= 4 and absf(a_sw) < absf(a_fwd)
 	_since_ground = 0.0
 	wind = 0.0
 	_spin_fire = 0.0
@@ -1437,6 +1479,9 @@ func respawn(p: Vector3, new_yaw: float, spd: float, switch := false) -> void:
 	_switchup_t = 9.0
 	_turn_time = SWITCH_TURN_TIME
 	_brace = 0.0
+	_catch_left = 0.0
+	_catch_weight = 0.0
+	_catch_previous = 0.0
 	_rail_leave_t = 9.0
 	_rail_leave_amp = 0.0
 	_rail_leave_side = 1.0
@@ -2041,6 +2086,24 @@ func _pose_transform() -> Transform3D:
 	return Transform3D(Basis(smooth_up.cross(fwd).normalized(), smooth_up, fwd), pos)
 
 
+func _begin_rail_catch(arrival: Vector3) -> void:
+	# Physics, scoring and balance lock immediately. Carry only the
+	# display error, not a frozen world pose, as the rider slides.
+	_catch_offset = arrival - pos
+	_catch_offset.y = maxf(0.0, _catch_offset.y)
+	_catch_tilt = (body_basis * _rail_basis().transposed()).get_rotation_quaternion()
+	_catch_focus = com - focus()
+	_catch_left = 1.0
+
+
+# A rail exit switches from the standing focus to the airborne centre of
+# mass. Ease the difference instead of dropping the camera on a short slide.
+func _display_focus() -> Vector3:
+	if airborne and _rail_leave_t < RAIL_CATCH_TIME:
+		return (pos + Vector3.UP * 0.9).lerp(com, smoothstep(0.0, RAIL_CATCH_TIME, _rail_leave_t))
+	return focus()
+
+
 func _turn_remaining() -> float:
 	return _turn_offset * (1.0 - smoothstep(0.0, SWITCH_TURN_TIME, _turn_time))
 
@@ -2123,6 +2186,11 @@ func _advance_pose(delta: float) -> void:
 	_rail_entry = move_toward(_rail_entry, 0.0, delta * 2.8)
 	_switchup_t += delta
 	_turn_time = minf(_turn_time + delta, SWITCH_TURN_TIME)
+	_catch_previous = _catch_weight
+	if _catch_left > 0.0:
+		# Keep moving through the catch, then ease to rest on the metal.
+		_catch_left = move_toward(_catch_left, 0.0, delta / RAIL_CATCH_TIME)
+		_catch_weight = _catch_left * _catch_left * (2.0 - _catch_left)
 	_rail_leave_t += delta
 	_rail_leave_amp = 0.0
 	if _rail_leave_t < 0.5:
@@ -2273,7 +2341,7 @@ func _advance_secondary(delta: float) -> void:
 
 func update_visual(alpha := 1.0, delta := 1.0 / 60.0, crash_seed := false) -> void:
 	_wake.draw_at(_t)
-	render_focus = _previous_focus.lerp(focus(), alpha)
+	render_focus = _previous_focus.lerp(_display_focus(), alpha)
 	if is_crashed:
 		_visual_ragdoll(alpha)
 		return
@@ -2284,10 +2352,20 @@ func update_visual(alpha := 1.0, delta := 1.0 / 60.0, crash_seed := false) -> vo
 	pivot.transform = Transform3D(rot, piv_pt - rot * piv_pt)
 	body.transform = Transform3D.IDENTITY
 	_pose(delta, crash_seed)
+	# Apply after pose history so neither ski contact nor a later crash seed
+	# sees this correction. Interpolate on the same clock as the body.
+	var catch := lerpf(_catch_previous, _catch_weight, alpha)
+	if catch > 0.0 and not crash_seed:
+		var xf := global_transform
+		xf.origin += _catch_offset * catch
+		xf.basis = Basis(Quaternion.IDENTITY.slerp(_catch_tilt, catch)) * xf.basis
+		global_transform = xf
+		render_focus += _catch_focus * catch
 
 	# The general-purpose particle system still handles rails and ragdolls.
 	spray.amount_ratio = 0.12
-	spray.emitting = on_rail
+	# Do not throw spray until the visible skis reach the feature.
+	spray.emitting = on_rail and _catch_offset.length() * catch < 0.08
 
 
 ## Project the previous bend direction (or the fallback pole) perpendicular to
@@ -2538,7 +2616,8 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 		if grounded and grip <= 0.001:
 			want_l = _ski_follow(body_xf * body_l, body_xf, cant)
 			want_r = _ski_follow(body_xf * body_r, body_xf, cant)
-		if not _ski_prev_valid:
+		# Never mix the last displayed frame into a new ragdoll's seed.
+		if not _ski_prev_valid or (mode == PosePass.CRASH and physics_revision >= 4):
 			_ski_prev_l = want_l
 			_ski_prev_r = want_r
 			_ski_prev_valid = true
@@ -2864,6 +2943,11 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 				sh_r += sh_dir
 	hand_l = sh_l + (hand_l - sh_l).limit_length(reach_cap)
 	hand_r = sh_r + (hand_r - sh_r).limit_length(reach_cap)
+	if mode == PosePass.CRASH and physics_revision >= 4:
+		# Open the elbows in the twisting torso's frame. Render-history
+		# hints depend on FPS, and fixed bend hints can flip a spinning arm.
+		_elbow_dir_l = tb * Vector3(1.0, 0.2, 0.3).normalized()
+		_elbow_dir_r = tb * Vector3(-1.0, 0.2, 0.3).normalized()
 	if mode != PosePass.DISPLAY:
 		_elbow_dir_l = _stable_pole(sh_l, hand_l, ELBOW_POLE_L, _elbow_dir_l)
 		_elbow_dir_r = _stable_pole(sh_r, hand_r, ELBOW_POLE_R, _elbow_dir_r)

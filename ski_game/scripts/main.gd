@@ -20,6 +20,7 @@ const LAST_REPLAY := "user://replays/last.replay"
 # light frame-rate-independent smoothing. Keyboard keys get the same ramp.
 const STICK_DEAD_LEG := 0.12
 const STICK_DEAD_UPPER := 0.10
+const ACTION_DEAD := 0.06
 const STICK_CURVE := 1.35
 const STICK_SMOOTH := 30.0
 const RUMBLE_FRAME := 0.08
@@ -139,6 +140,12 @@ var _telemetry_print := false
 # Shaped stick state (kept across ticks for smoothing; reset on spawn).
 var _shaped_l := Vector2.ZERO
 var _shaped_r := Vector2.ZERO
+# Keep devices separate: Godot combines action strengths across all matching
+# devices, so a second controller could otherwise steer or release a charge.
+var _pads: Dictionary[int, Pad] = {}
+var _pad := Pad.new(-1)
+var _using_pad := false
+var _pad_charging := false
 # Gamepad rumble: short event pulses over a gentle continuous grip/rail buzz.
 var _rumble_pw := 0.0
 var _rumble_ps := 0.0
@@ -316,56 +323,137 @@ func _parse_args() -> void:
 
 
 func _setup_input() -> void:
-	_action("lower_left", [KEY_A], [], [[JOY_AXIS_LEFT_X, -1.0]])
-	_action("lower_right", [KEY_D], [], [[JOY_AXIS_LEFT_X, 1.0]])
-	_action("lower_fwd", [KEY_W], [], [[JOY_AXIS_LEFT_Y, -1.0]])
-	_action("lower_back", [KEY_S], [], [[JOY_AXIS_LEFT_Y, 1.0]])
-	_action("upper_left", [KEY_LEFT], [], [[JOY_AXIS_RIGHT_X, -1.0]])
-	_action("upper_right", [KEY_RIGHT], [], [[JOY_AXIS_RIGHT_X, 1.0]])
-	_action("upper_fwd", [KEY_UP], [], [[JOY_AXIS_RIGHT_Y, -1.0]])
-	_action("upper_back", [KEY_DOWN], [], [[JOY_AXIS_RIGHT_Y, 1.0]])
-	_action("pop", [KEY_SPACE, KEY_CTRL], [JOY_BUTTON_A], [[JOY_AXIS_TRIGGER_LEFT, 1.0]])
-	_action("tuck", [KEY_SHIFT], [], [[JOY_AXIS_TRIGGER_RIGHT, 1.0]])
-	_action("grab_l", [KEY_Q], [JOY_BUTTON_LEFT_SHOULDER], [])
-	_action("grab_r", [KEY_E], [JOY_BUTTON_RIGHT_SHOULDER], [])
-	_action("brake", [KEY_X], [JOY_BUTTON_B], [])
-	_action("respawn", [KEY_R], [JOY_BUTTON_Y], [])
-	_action("marker", [KEY_T], [JOY_BUTTON_X], [])
-	_action("spawn_slower", [KEY_BRACKETLEFT], [JOY_BUTTON_DPAD_LEFT], [])
-	_action("spawn_faster", [KEY_BRACKETRIGHT], [JOY_BUTTON_DPAD_RIGHT], [])
-	_action("stance", [KEY_Z], [JOY_BUTTON_DPAD_DOWN], [])
-	_action("assist", [KEY_F4], [JOY_BUTTON_DPAD_UP], [])
-	_action("overlay", [KEY_F1], [], [])
-	_action("hints", [KEY_H], [JOY_BUTTON_RIGHT_STICK], [])
-	_action("speed_blur", [KEY_F2], [], [])
-	_action("quality", [KEY_F3], [], [])
-	_action("replay_watch", [KEY_F6], [], [])
-	_action("replay_save", [KEY_F5], [], [])
-	_action("telemetry", [KEY_F7], [], [])
-	_action("replay_view", [KEY_C], [JOY_BUTTON_LEFT_STICK], [])
-	_action("restart", [KEY_BACKSPACE], [JOY_BUTTON_BACK], [])
-	_action("start", [KEY_SPACE, KEY_ENTER], [JOY_BUTTON_A, JOY_BUTTON_START], [])
-	_action("mode_switch", [KEY_LEFT, KEY_RIGHT, KEY_TAB], [JOY_BUTTON_DPAD_LEFT, JOY_BUTTON_DPAD_RIGHT, JOY_BUTTON_LEFT_SHOULDER, JOY_BUTTON_RIGHT_SHOULDER], [])
-	_action("pause", [KEY_ESCAPE], [JOY_BUTTON_START], [])
-	_action("quit", [KEY_Q], [], [])
+	Input.joy_connection_changed.connect(_pad_connection_changed)
+	# Continuous pad inputs are sampled per device below. Keyboard actions
+	# remain usable independently, including alongside a controller.
+	_action("lower_left", [KEY_A])
+	_action("lower_right", [KEY_D])
+	_action("lower_fwd", [KEY_W])
+	_action("lower_back", [KEY_S])
+	_action("upper_left", [KEY_LEFT])
+	_action("upper_right", [KEY_RIGHT])
+	_action("upper_fwd", [KEY_UP])
+	_action("upper_back", [KEY_DOWN])
+	_action("pop", [KEY_SPACE, KEY_CTRL])
+	_action("tuck", [KEY_SHIFT])
+	_action("grab_l", [KEY_Q])
+	_action("grab_r", [KEY_E])
+	_action("brake", [KEY_X])
+	_action("respawn", [KEY_R], [JOY_BUTTON_Y])
+	_action("marker", [KEY_T], [JOY_BUTTON_X])
+	_action("spawn_slower", [KEY_BRACKETLEFT], [JOY_BUTTON_DPAD_LEFT])
+	_action("spawn_faster", [KEY_BRACKETRIGHT], [JOY_BUTTON_DPAD_RIGHT])
+	_action("stance", [KEY_Z], [JOY_BUTTON_DPAD_DOWN])
+	_action("assist", [KEY_F4], [JOY_BUTTON_DPAD_UP])
+	_action("overlay", [KEY_F1])
+	_action("hints", [KEY_H], [JOY_BUTTON_RIGHT_STICK])
+	_action("speed_blur", [KEY_F2])
+	_action("quality", [KEY_F3])
+	_action("replay_watch", [KEY_F6])
+	_action("replay_save", [KEY_F5])
+	_action("telemetry", [KEY_F7])
+	_action("replay_view", [KEY_C], [JOY_BUTTON_LEFT_STICK])
+	_action("restart", [KEY_BACKSPACE], [JOY_BUTTON_BACK])
+	_action("start", [KEY_SPACE, KEY_ENTER], [JOY_BUTTON_A, JOY_BUTTON_START])
+	_action("mode_switch", [KEY_LEFT, KEY_RIGHT, KEY_TAB], [JOY_BUTTON_DPAD_LEFT, JOY_BUTTON_DPAD_RIGHT, JOY_BUTTON_LEFT_SHOULDER, JOY_BUTTON_RIGHT_SHOULDER])
+	_action("pause", [KEY_ESCAPE], [JOY_BUTTON_START])
+	_action("quit", [KEY_Q])
 
 
-func _action(name: String, keys: Array, buttons: Array, axes: Array) -> void:
+func _action(name: String, keys: Array, buttons: Array = []) -> void:
 	if not InputMap.has_action(name):
-		InputMap.add_action(name, 0.06)
+		InputMap.add_action(name, ACTION_DEAD)
 	for k in keys:
 		var e := InputEventKey.new()
 		e.physical_keycode = k
 		InputMap.action_add_event(name, e)
 	for b in buttons:
 		var e := InputEventJoypadButton.new()
+		e.device = -1  # Any slot; _route_pad filters before dispatch.
 		e.button_index = b
 		InputMap.action_add_event(name, e)
-	for ax in axes:
-		var e := InputEventJoypadMotion.new()
-		e.axis = ax[0]
-		e.axis_value = ax[1]
-		InputMap.action_add_event(name, e)
+
+
+## Cache both axes, even below the dead zone, so diagonal motion stays radial.
+## Discard the whole sample on unplug: device IDs can be reused immediately.
+class Pad:
+	var device: int
+	var legs := Vector2.ZERO
+	var upper := Vector2.ZERO
+	var lt := 0.0
+	var rt := 0.0
+	var pop := false
+	var brake := false
+	var grab_l := false
+	var grab_r := false
+
+	func _init(id: int) -> void:
+		device = id
+
+	# Return true only for intentional motion or presses, not idle drift.
+	func read(event: InputEvent) -> bool:
+		if event is InputEventJoypadButton:
+			match event.button_index:
+				JOY_BUTTON_A: pop = event.pressed
+				JOY_BUTTON_B: brake = event.pressed
+				JOY_BUTTON_LEFT_SHOULDER: grab_l = event.pressed
+				JOY_BUTTON_RIGHT_SHOULDER: grab_r = event.pressed
+			return event.pressed
+		match event.axis:
+			JOY_AXIS_LEFT_X: legs.x = event.axis_value
+			JOY_AXIS_LEFT_Y: legs.y = -event.axis_value
+			JOY_AXIS_RIGHT_X: upper.x = event.axis_value
+			JOY_AXIS_RIGHT_Y: upper.y = -event.axis_value
+			JOY_AXIS_TRIGGER_LEFT: lt = clampf(inverse_lerp(ACTION_DEAD, 1.0, event.axis_value), 0.0, 1.0)
+			JOY_AXIS_TRIGGER_RIGHT: rt = clampf(inverse_lerp(ACTION_DEAD, 1.0, event.axis_value), 0.0, 1.0)
+		match event.axis:
+			JOY_AXIS_LEFT_X, JOY_AXIS_LEFT_Y: return legs.length() > STICK_DEAD_LEG
+			JOY_AXIS_RIGHT_X, JOY_AXIS_RIGHT_Y: return upper.length() > STICK_DEAD_UPPER
+			JOY_AXIS_TRIGGER_LEFT, JOY_AXIS_TRIGGER_RIGHT: return event.axis_value > ACTION_DEAD
+		return false
+
+
+func _route_pad(event: InputEvent) -> bool:
+	if not _pads.has(event.device):
+		_pads[event.device] = Pad.new(event.device)
+	var source := _pads[event.device]
+	if source.read(event):
+		if source != _pad:
+			# An idle pad cannot take over during a run, including the pause
+			# between unplugging and pressing Start on the replacement.
+			var title_press := state == State.TITLE and event is InputEventJoypadButton
+			if _pad.device >= 0 and not title_press:
+				return false
+			if paused and not event.is_action_pressed("pause"):
+				# Allow pause-screen shortcuts like R3 without taking ownership.
+				return event is InputEventJoypadButton
+			_stop_rumble()
+			_pad = source
+		_using_pad = true
+	return _pad == source
+
+
+func _pad_connection_changed(device: int, connected: bool) -> void:
+	if connected:
+		return
+	_pads.erase(device)
+	if _pad.device != device:
+		return
+	_stop_rumble()
+	_pad = Pad.new(-1)
+	_rumble_pt = 0.0
+	if not autopilot and _play == null and (state == State.COUNTDOWN or state == State.RACE):
+		# A lost trigger isn't a deliberate release. Record the cancellation
+		# before resuming, or playback would turn a disconnect into a jump.
+		if _pad_charging and skier.pop_charge > 0.0 and not Input.is_action_pressed("pop"):
+			_run_event("cancel_pop")
+		if _using_pad:
+			_shaped_l = Vector2.ZERO
+			_shaped_r = Vector2.ZERO
+			paused = true
+			hud.show_pause(true)
+	_pad_charging = false
+	_using_pad = false
 
 
 ## Ice crystals drifting around the camera (they stay put in the world, so
@@ -671,6 +759,7 @@ func _run_event(name: String) -> void:
 		_rec.record_event(_run_tick, name)
 	match name:
 		"respawn": _respawn()
+		"cancel_pop": skier.cancel_pop()
 		"marker": _set_marker()
 		"spawn_faster": spawn_i = mini(spawn_i + 1, SPAWN_SPEEDS.size() - 1)
 		"spawn_slower": spawn_i = maxi(spawn_i - 1, 0)
@@ -1013,13 +1102,17 @@ func _rumble(weak: float, strong: float, duration: float) -> void:
 
 func _stop_rumble() -> void:
 	if _rumble_on and DisplayServer.get_name() != "headless":
-		Input.stop_joy_vibration(0)
+		Input.stop_joy_vibration(_pad.device)
 	_rumble_on = false
 
 
 ## Drive the gamepad: pulses fade out over a gentle buzz from edge grip,
 ## skidding and rail balance.
 func _update_rumble(delta: float) -> void:
+	if not _using_pad:
+		_stop_rumble()
+		_rumble_pt = 0.0
+		return
 	if DisplayServer.get_name() == "headless":
 		return
 	var k := 0.0
@@ -1040,16 +1133,21 @@ func _update_rumble(delta: float) -> void:
 			w = maxf(w, 0.05 + 0.15 * bal)
 			s = maxf(s, 0.04 + 0.10 * bal)
 	if w > 0.01 or s > 0.01:
-		Input.start_joy_vibration(0, clampf(w, 0.0, 1.0), clampf(s, 0.0, 1.0), RUMBLE_FRAME)
+		Input.start_joy_vibration(_pad.device, clampf(w, 0.0, 1.0), clampf(s, 0.0, 1.0), RUMBLE_FRAME)
 		_rumble_on = true
 	elif _rumble_on:
-		Input.stop_joy_vibration(0)
+		Input.stop_joy_vibration(_pad.device)
 		_rumble_on = false
 
 
 # ------------------------------------------------------------- per frame --
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventJoypadMotion or event is InputEventJoypadButton:
+		if not _route_pad(event):
+			return
+	elif event.is_action_pressed("pause") or (state == State.TITLE and event.is_action_pressed("start")):
+		_using_pad = false
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_F11:
 		var fs := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if fs else DisplayServer.WINDOW_MODE_FULLSCREEN)
@@ -1133,8 +1231,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		hud.show_pause(false)
 		_reset_run()
 		_enter_title()
-	elif _play != null:
-		return  # a replay ignores gameplay input
+	elif paused or _play != null:
+		return  # A pause or replay ignores gameplay input.
 	elif event.is_action_pressed("respawn") and state == State.RACE:
 		_run_event("respawn")
 	elif event.is_action_pressed("marker") and mode == Mode.PARK:
@@ -1236,7 +1334,7 @@ func _process(delta: float) -> void:
 	hud.update_overlay(skier)
 	var live := (state == State.COUNTDOWN or state == State.RACE) and not autopilot and _play == null
 	hud.update_hints(skier, race_time, live, delta)
-	sfx.update(skier.speed, skier.grounded, skier.skid, skier.lat_acc, skier.is_crashed)
+	sfx.update(skier)
 	_update_rumble(delta)
 	_automation()
 
@@ -1282,6 +1380,25 @@ func _read_controls(dt := SUBSTEP) -> void:
 	# another one. Read both axes together and use only the radial zone.
 	var raw_l := Input.get_vector("lower_left", "lower_right", "lower_back", "lower_fwd", 0.0)
 	var raw_r := Input.get_vector("upper_left", "upper_right", "upper_back", "upper_fwd", 0.0)
+	skier.in_pop = Input.get_action_strength("pop")
+	skier.in_tuck = Input.get_action_strength("tuck")
+	skier.in_brake = Input.get_action_strength("brake")
+	skier.in_grab_l = Input.is_action_pressed("grab_l")
+	skier.in_grab_r = Input.is_action_pressed("grab_r")
+	if raw_l or raw_r or skier.in_pop or skier.in_tuck or skier.in_brake or skier.in_grab_l or skier.in_grab_r:
+		_using_pad = false
+	# A keyboard direction overrides that stick, not the whole controller.
+	if raw_l == Vector2.ZERO:
+		raw_l = _pad.legs
+	if raw_r == Vector2.ZERO:
+		raw_r = _pad.upper
+	_pad_charging = skier.in_pop == 0.0 and (_pad.pop or _pad.lt > 0.0)
+	skier.in_pop = maxf(skier.in_pop, 1.0 if _pad.pop else _pad.lt)
+	skier.in_tuck = maxf(skier.in_tuck, _pad.rt)
+	if _pad.brake:
+		skier.in_brake = 1.0
+	skier.in_grab_l = skier.in_grab_l or _pad.grab_l
+	skier.in_grab_r = skier.in_grab_r or _pad.grab_r
 	var target_r := shape_stick(raw_r, STICK_DEAD_UPPER)
 	_shaped_l = smooth_stick(_shaped_l, shape_stick(raw_l, STICK_DEAD_LEG), dt)
 	_shaped_r = smooth_stick(_shaped_r, target_r, dt)
@@ -1294,11 +1411,6 @@ func _read_controls(dt := SUBSTEP) -> void:
 	skier.in_ly = _shaped_l.y
 	skier.in_rx = _shaped_r.x
 	skier.in_ry = _shaped_r.y
-	skier.in_pop = Input.get_action_strength("pop")
-	skier.in_tuck = Input.get_action_strength("tuck")
-	skier.in_brake = Input.get_action_strength("brake")
-	skier.in_grab_l = Input.is_action_pressed("grab_l")
-	skier.in_grab_r = Input.is_action_pressed("grab_r")
 
 
 func _race_logic(delta: float, previous: Vector3) -> void:

@@ -1,6 +1,6 @@
 class_name Sfx
 extends Node
-## Fully synthesized audio: a live noise generator for wind and ski-on-snow,
+## Fully synthesized audio: a live noise generator for wind and ski contact,
 ## plus a few one-shot effects rendered to PCM at startup.
 
 const RATE := 22050.0
@@ -29,6 +29,12 @@ var _crust := 0.0
 var _grain := 1.0
 var _grain_target := 1.0
 var _grain_left := 0
+
+var _grind := 0.0
+var _grind_body := 0.0
+var _steel := false
+var _ring := 0.0
+var _ring_prev := 0.0
 
 
 func _ready() -> void:
@@ -82,17 +88,27 @@ func _queue_target(frame_time: float, mix_period: float) -> int:
 	return mini(_capacity, ceili(RATE * lead))
 
 
-func update(spd: float, grounded: bool, skid: float, lat_acc: float, crashed: bool) -> void:
+func update(rider: Skier) -> void:
 	if not _pb:
 		return
 	var period := AudioServer.get_time_since_last_mix() + AudioServer.get_time_to_next_mix()
 	var queued := _capacity - _pb.get_frames_available()
 	var n := _queue_target(get_process_delta_time(), period) - queued
 	if n > 0:
-		_pb.push_buffer(_render_bed(n, spd, grounded, skid, lat_acc, crashed))
+		_pb.push_buffer(_render_rider(n, rider))
 
 
-func _render_bed(n: int, spd: float, grounded: bool, skid: float, lat_acc: float, crashed: bool) -> PackedVector2Array:
+func _render_rider(n: int, rider: Skier) -> PackedVector2Array:
+	var surface := ""
+	var lean := 0.0
+	if rider.on_rail and rider.rail_i >= 0 and rider.rail_i < rider.rails.size():
+		surface = rider.rails[rider.rail_i].kind
+		lean = clampf(rider.rail_bal / Skier.RAIL_BALANCE_LIMIT, -1.0, 1.0)
+	return _render_bed(n, rider.speed, rider.grounded, rider.skid, rider.lat_acc, rider.is_crashed, surface, lean)
+
+
+func _render_bed(n: int, spd: float, grounded: bool, skid: float, lat_acc: float, crashed: bool,
+		surface := "", lean := 0.0) -> PackedVector2Array:
 	var speed := clampf(spd / 40.0, 0.0, 1.0)
 	var target_wind := 0.04 + speed * speed * 0.75
 	var target_cut := lerpf(0.015, 0.11, speed)
@@ -106,7 +122,19 @@ func _render_bed(n: int, spd: float, grounded: bool, skid: float, lat_acc: float
 	var target_slide := contact * clampf(spd / 12.0, 0.0, 1.0) * slip
 	# Positive yaw turns left: the outside (right) ski carries more load.
 	var target_pan := 0.28 * load_side * contact
-	# Pass a new patch of broken snow roughly every 14 cm.
+	# The steel tube rings high and tight; the broad box deck sounds hollow.
+	# Keep the same resonance through a kink, a switch-up and the release tail.
+	var target_grind := 0.0
+	if not crashed and surface != "":
+		_steel = surface == "rail"
+		target_grind = smoothstep(0.3, 3.0, spd) * (0.35 + 0.65 * minf(spd / 23.0, 1.0))
+		# Follow the signed balance meter, not the direction of correction.
+		target_pan = 0.42 * lean
+	var angle := TAU * (1640.0 if _steel else 430.0) / RATE
+	var decay := 0.981 if _steel else 0.945
+	var pole := 2.0 * decay * cos(angle)
+	var feed := 0.11 if _steel else 0.061
+	# Pass a new patch of broken snow or rough surface roughly every 14 cm.
 	var grain_frames := maxi(1, roundi(0.14 * RATE / maxf(spd, 6.0)))
 
 	var buf := PackedVector2Array()
@@ -140,6 +168,24 @@ func _render_bed(n: int, spd: float, grounded: bool, skid: float, lat_acc: float
 		var hiss := (snow - _brush) * (0.23 * _edge + 0.26 * spray)
 		var scrape := (_brush - _crust) * _grain * _slide * 0.54
 		var skis := hiss + scrape
+		if target_grind > 0.0 or _grind > 0.0:
+			# Excite a damped resonator with the existing noise. The fast
+			# envelope gives one short knock as the skis seat, not a loop.
+			_grind += (target_grind - _grind) * 0.007
+			_grind_body += (_grind - _grind_body) * 0.002
+			var knock := maxf(0.0, _grind - _grind_body)
+			var ring := pole * _ring - decay * decay * _ring_prev + feed * snow
+			_ring_prev = _ring
+			_ring = ring
+			# Scrubbing the lip adds grit even when listening in mono.
+			var grit := (snow - _brush) * (0.065 + 0.44 * absf(_pan))
+			skis += ring * (0.15 * _grind + 0.48 * knock) + grit * _grain * _grind
+			if target_grind == 0.0 and _grind < 0.00001:
+				# Don't carry a frozen resonator into the next feature.
+				_grind = 0.0
+				_grind_body = 0.0
+				_ring = 0.0
+				_ring_prev = 0.0
 		var mix := wind + skis
 		var side := skis * _pan
 		# Tame coincident gust and spray peaks without clipping one ear or

@@ -60,6 +60,10 @@ func _chase_fov(spd: float) -> float:
 
 
 func _desired_chase(spd: float) -> Vector3:
+	if target.is_crashed:
+		var slide := target.render_focus - _dir * 5.8 + Vector3.UP * 2.0
+		slide.y = maxf(slide.y, terrain.height(slide.x, slide.z) + 1.5)
+		return slide
 	var k := clampf(spd / 35.0, 0.0, 1.0)
 	var dist := lerpf(6.2, 7.2, k) if park else lerpf(5.3, 6.3, k)
 	# Bring the balance and switch-up poses closer without punching the lens.
@@ -76,15 +80,17 @@ func _frame_chase(delta: float, spd: float, reset := false) -> void:
 	# the skier below centre on a run-in, then make room below the skis
 	# when the landing falls away. No flight prediction or body rotation.
 	var rider := target.render_focus
-	var lead := clampf(spd * 1.1, 16.0, 26.0)
-	var line := rider + _dir * lead
-	line.y = terrain.height(line.x, line.z)
 	var to_rider := rider - global_position
-	var to_line := line - global_position
 	var body_pitch := atan2(to_rider.y, Vector2(to_rider.x, to_rider.z).length())
-	var line_pitch := atan2(to_line.y, Vector2(to_line.x, to_line.z).length())
-	var wanted := clampf(line_pitch + deg_to_rad(7.0),
-			body_pitch - deg_to_rad(8.0), body_pitch + deg_to_rad(8.0))
+	var wanted := body_pitch
+	if not target.is_crashed:
+		var lead := clampf(spd * 1.1, 16.0, 26.0)
+		var line := rider + _dir * lead
+		line.y = terrain.height(line.x, line.z)
+		var to_line := line - global_position
+		var line_pitch := atan2(to_line.y, Vector2(to_line.x, to_line.z).length())
+		wanted = clampf(line_pitch + deg_to_rad(7.0),
+				body_pitch - deg_to_rad(8.0), body_pitch + deg_to_rad(8.0))
 	if reset:
 		_pitch = wanted
 	else:
@@ -122,22 +128,18 @@ func update_cam(delta: float) -> void:
 	var spd := vflat.length()
 	match mode:
 		Mode.CHASE:
-			_follow_travel(vflat, delta)
-			if target.is_crashed:
-				# Pull back and up, trail the tumbling body smoothly.
-				var body := target.render_focus
-				var desired := body - _dir * 4.8 + Vector3.UP * 2.0
-				desired.y = maxf(desired.y, terrain.height(desired.x, desired.z) + 1.5)
-				global_position = global_position.lerp(desired, 1.0 - exp(-6.0 * delta))
-				_look = _look.lerp(body, 1.0 - exp(-6.0 * delta))
-			else:
+			# On impact the velocity belongs to the tumbling pelvis. Keep
+			# the approach heading and follow the slide without orbiting it.
+			if not target.is_crashed:
+				_follow_travel(vflat, delta)
 				_rail_close = lerpf(_rail_close, 1.0 if target.on_rail else 0.0, 1.0 - exp(-5.0 * delta))
-				var desired := _desired_chase(spd)
-				# Follow the midpoint rather than the end of each frame. Otherwise
-				# a 30 Hz view sits noticeably closer to a moving rider than 144 Hz.
-				var mid := _prev_boom.lerp(desired, 0.5)
-				_prev_boom = desired
-				global_position = global_position.lerp(mid, 1.0 - exp(-11.0 * delta))
+			var desired := _desired_chase(spd)
+			# Follow the midpoint rather than the end of each frame. Otherwise
+			# a 30 Hz view sits noticeably closer to a moving rider than 144 Hz.
+			var mid := _prev_boom.lerp(desired, 0.5)
+			_prev_boom = desired
+			var follow := 6.0 if target.is_crashed else 11.0
+			global_position = global_position.lerp(mid, 1.0 - exp(-follow * delta))
 		Mode.ORBIT:
 			orbit_angle += delta * 0.22
 			var off := Vector3(sin(orbit_angle), 0, cos(orbit_angle)) * orbit_dist + Vector3.UP * 1.8
@@ -151,7 +153,7 @@ func update_cam(delta: float) -> void:
 	var gh := terrain.height(global_position.x, global_position.z)
 	if global_position.y < gh + 0.6:
 		global_position.y = gh + 0.6
-	if mode == Mode.CHASE and not target.is_crashed:
+	if mode == Mode.CHASE:
 		_frame_chase(delta, spd)
 	look_at(_look, Vector3.UP)
 
@@ -165,7 +167,8 @@ func update_cam(delta: float) -> void:
 	h_offset = _noise.get_noise_2d(_t * 22.0, 0.0) * shake + frame_offset
 	v_offset = _noise.get_noise_2d(0.0, _t * 22.0) * shake
 	var target_fov := 55.0 if mode == Mode.ORBIT else _chase_fov(spd)
-	fov = lerpf(fov, target_fov, 1.0 - exp(-3.0 * delta))
+	var zoom := 1.0 if mode == Mode.CHASE and target.is_crashed else 3.0
+	fov = lerpf(fov, target_fov, 1.0 - exp(-zoom * delta))
 
 
 func add_trauma(a: float) -> void:

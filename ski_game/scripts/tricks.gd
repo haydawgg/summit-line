@@ -26,6 +26,8 @@ static func describe(info: Dictionary) -> Dictionary:
 			nm += " %d" % sn
 		return {"name": nm, "points": 60 + sn / 180 * 90, "spin": sn, "flips": 0, "clean": true}
 
+	var grips: Array = info.get("grabs", [])
+	var before_exit := 0
 	if info.has("rail"):
 		var r: Dictionary = info.rail
 		var rel := absf(float(r.rel))
@@ -37,8 +39,18 @@ static func describe(info: Dictionary) -> Dictionary:
 		if r.kind == "box":
 			rn = "Box " + rn
 		var on := _round_to(float(r.spin_on), 90.0)
-		if on >= 180:
-			rn = "%d on %s" % [on, rn]
+		var mount := int(r.get("grabs_on", 0))
+		before_exit = int(r.get("grabs_before_exit", 0))
+		var names: Array[String] = []
+		for g in grips.slice(0, before_exit):
+			names.append(String(g[0]))
+		var entry := str(on) if on >= 180 else ""
+		if mount > 0:
+			entry = (entry + " " if entry != "" else "") + " / ".join(names.slice(0, mount))
+		if entry != "":
+			rn = entry + " on " + rn
+		if before_exit > mount:
+			rn += " + " + " / ".join(names.slice(mount)) + " hop"
 		var su := int(r.switchups)
 		if su > 0:
 			rn += " + %d switch-up%s" % [su, "s" if su > 1 else ""]
@@ -76,9 +88,11 @@ static func describe(info: Dictionary) -> Dictionary:
 		an = "Shifty"
 		pts += 90.0
 	var gnames: Array[String] = []
-	for g in info.get("grabs", []):
+	for i in grips.size():
+		var g: Array = grips[i]
 		if float(g[1]) >= GRAB_MIN_HOLD:
-			gnames.append(String(g[0]))
+			if i >= before_exit:
+				gnames.append(String(g[0]))
 			pts += 120.0 + minf(float(g[1]), 2.0) * 120.0
 	if not gnames.is_empty():
 		an = (an + " " if an != "" else "") + " / ".join(gnames)

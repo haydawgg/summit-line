@@ -57,6 +57,10 @@ For a spin, wind up with the right stick or Left/Right, then center it as you re
 
 With live hints enabled (H / R3), the panel shows rail balance, grab timing, and what went wrong on a rough landing. Runs recorded with older physics still play back with their original handling and scoring.
 
+Start with A or Start on any connected controller. If the active controller disconnects mid-run, the game pauses and cancels a charged pop. Press Start on a replacement controller or Esc on the keyboard to resume.
+
+Pop from a rail to hop or wind up a switch-up. Qualifying grabs into, over and out of the slide count as one line when you land; a straight hop no longer earns a switch-up. Rails ring and boxes thrum, and the scrape roughens toward the leaning side as you lose balance.
+
 ## Project layout
 
 ```

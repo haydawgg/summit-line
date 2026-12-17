@@ -31,6 +31,9 @@ func _run() -> void:
 	_test_stop()
 	_test_fence()
 	_test_slow_spin()
+	for hz in [30, 60, 144]:
+		_test_tumble(hz, false)
+		_test_tumble(hz, true)
 	game.free()
 	print("Camera framing ", "FAILED" if failed else "passed")
 	quit(1 if failed else 0)
@@ -190,3 +193,47 @@ func _test_fence() -> void:
 		previous = heading
 	_check(game.skier.grounded and game.skier.vel.x < 0.0 and _heading().x < 0.0, "Lost the fence exit")
 	_check(peak < deg_to_rad(78.0), "Camera whipped on fence impact")
+
+
+func _test_tumble(hz: int, overshoot: bool) -> void:
+	# Bail over the XL landing, or hit the fence hard enough to reverse
+	# direction. The camera should follow the slide, not the pelvis spin.
+	if overshoot:
+		_start_chase(883.0, 0.0, 22.0, atan2(game.terrain.center_slope(883.0), 1.0))
+	else:
+		_start_chase(25.0, game.terrain.half_width(25.0) - 3.5, 18.0, 1.15)
+	var cam := game.cam
+	var skier := game.skier
+	var size := root.get_visible_rect().size
+	var safe := Rect2(0.15, 0.15, 0.7, 0.7)
+	var approach := _heading()
+	var visible := true
+	var turn := 0.0
+	var rate := 0.0
+	var zoom := 0.0
+	var frames := 0
+	for i in 7 * hz:
+		var forward := -cam.global_basis.z
+		var lens := cam.fov
+		game._process(1.0 / hz)
+		if not skier.is_crashed:
+			if frames > 0:
+				break
+			approach = _heading()
+			continue
+		frames += 1
+		turn = maxf(turn, approach.angle_to(_heading()))
+		rate = maxf(rate, forward.angle_to(-cam.global_basis.z) * hz)
+		zoom = maxf(zoom, absf(cam.fov - lens) * hz)
+		for point in [Skier.R_HEAD, Skier.R_PELVIS, Skier.R_ANK_L, Skier.R_ANK_R]:
+			var p := skier.rag_p[point]
+			visible = visible and not cam.is_position_behind(p) and safe.has_point(cam.unproject_position(p) / size)
+		if frames >= 2 * hz:
+			break
+	var label := "%s at %d Hz" % ["XL tumble" if overshoot else "Fence tumble", hz]
+	_check(frames >= hz, label + ": missing fall")
+	_check(visible, label + ": lost rider")
+	_check(turn < deg_to_rad(3.0), label + ": orbited the slide")
+	_check(rate < deg_to_rad(25.0) and zoom < 7.0, label + ": abrupt change of angle or zoom")
+	game._respawn()
+	_check(_heading().dot(game.terrain.course_dir(skier.pos.z)) > 0.999, label + ": stale heading on respawn")
