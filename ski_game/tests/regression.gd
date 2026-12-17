@@ -281,6 +281,7 @@ func _test_quality() -> void:
 		game._apply_quality()
 		_check((game.get_viewport().msaa_3d != Viewport.MSAA_DISABLED) == (q == 2), "MSAA preset %d" % q)
 		_check(game.env.ssao_enabled == (q > 0), "SSAO preset %d" % q)
+		_check(game.valley_mist.visible == (q > 0), "Valley mist preset %d" % q)
 	game.quality = keep
 	game._apply_quality()
 

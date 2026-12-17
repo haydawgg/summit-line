@@ -33,6 +33,7 @@ var course: Course
 var hud: Hud
 var sfx: Sfx
 var sun: DirectionalLight3D
+var valley_mist: MeshInstance3D
 var env: Environment
 var world: Node3D
 var noise_tex: NoiseTexture2D
@@ -428,7 +429,7 @@ func _setup_environment() -> void:
 	sky.radiance_size = Sky.RADIANCE_SIZE_256
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.8
+	env.ambient_light_energy = 0.85
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	env.tonemap_exposure = 1.0
@@ -442,10 +443,10 @@ func _setup_environment() -> void:
 	env.glow_hdr_threshold = 1.2
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.62, 0.73, 0.9)
-	env.fog_density = 0.0002
-	env.fog_sun_scatter = 0.3
-	env.fog_aerial_perspective = 0.9
+	env.fog_light_color = Color(0.52, 0.68, 0.89)
+	env.fog_density = 0.00014
+	env.fog_sun_scatter = 0.20
+	env.fog_aerial_perspective = 0.28
 	env.fog_sky_affect = 0.0
 	env.adjustment_enabled = true
 	env.adjustment_saturation = 1.12
@@ -465,8 +466,8 @@ func _setup_environment() -> void:
 	add_child(we)
 
 	sun = DirectionalLight3D.new()
-	sun.light_color = Color(1.0, 0.93, 0.82)
-	sun.light_energy = 1.6
+	sun.light_color = Color(1.0, 0.89, 0.75)
+	sun.light_energy = 1.94
 	sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	sun.directional_shadow_max_distance = 360.0
@@ -478,8 +479,28 @@ func _setup_environment() -> void:
 	sun.shadow_normal_bias = 1.2
 	sun.shadow_blur = 1.2
 	sun.light_angular_distance = 0.6
-	sun.rotation_degrees = Vector3(-35.0, 150.0, 0.0)
+	# Cross the piste through the low saddle so both runs keep the rider's shadow.
+	sun.rotation_degrees = Vector3(-35.0, 64.0, 0.0)
 	add_child(sun)
+
+	# The entire course sits inside this ellipse. Its open sides catch
+	# patches of mist on the distant valley walls, never over the rider.
+	var belt := CylinderMesh.new()
+	belt.cap_top = false
+	belt.cap_bottom = false
+	belt.radial_segments = 48
+	belt.rings = 0
+	var mist_material := ShaderMaterial.new()
+	mist_material.shader = load("res://shaders/valley_mist.gdshader")
+	mist_material.set_shader_parameter("cloud_tex", cloud_tex)
+	mist_material.set_shader_parameter("sun_dir", sun.global_transform.basis.z)
+	belt.material = mist_material
+	valley_mist = MeshInstance3D.new()
+	valley_mist.mesh = belt
+	valley_mist.position = Vector3(0.0, -350.0, 1500.0)
+	valley_mist.scale = Vector3(1900.0, 800.0, 4200.0)
+	valley_mist.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(valley_mist)
 
 
 func _build_world(m: int) -> void:
@@ -490,6 +511,9 @@ func _build_world(m: int) -> void:
 	add_child(world)
 	var t0 := Time.get_ticks_msec()
 	terrain = Terrain.new(m == Mode.PARK)
+	# Race drops farther than the park. Follow each valley to its own floor.
+	var mist := valley_mist.get_active_material(0) as ShaderMaterial
+	mist.set_shader_parameter("valley_end", Vector2(Terrain.COURSE_LEN, terrain.base_height(Terrain.COURSE_LEN)))
 	terrain.build_terrain(world, snow_mat)
 	var peaks := snow_mat.duplicate() as ShaderMaterial
 	peaks.set_shader_parameter("sparkle", 0.0)
@@ -1795,6 +1819,7 @@ func _apply_quality() -> void:
 	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED if quality == 2 else Viewport.SCREEN_SPACE_AA_FXAA
 	env.ssao_enabled = quality > 0
 	env.glow_enabled = quality > 0
+	valley_mist.visible = quality > 0
 	RenderingServer.directional_shadow_atlas_set_size(4096 if quality == 2 else 2048, true)
 	RenderingServer.directional_soft_shadow_filter_set_quality(
 			[RenderingServer.SHADOW_QUALITY_SOFT_VERY_LOW, RenderingServer.SHADOW_QUALITY_SOFT_LOW,
