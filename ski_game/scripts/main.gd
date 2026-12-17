@@ -26,6 +26,11 @@ const ACTION_DEAD := 0.06
 const STICK_CURVE := 1.35
 const STICK_SMOOTH := 30.0
 const RUMBLE_FRAME := 0.08
+# Park respawns without a marker: lanes to try, and the clearance from any
+# rail or box (sideways, and ahead along the run-in) that a lane needs.
+const RESPAWN_LANES := [0.0, 4.0, -4.0]
+const RESPAWN_RAIL_GAP := 2.5
+const RESPAWN_RUN_IN := 45.0
 
 var terrain: Terrain
 var skier: Skier
@@ -1105,13 +1110,33 @@ func _respawn() -> void:
 		skier.respawn(marker_pos, marker_yaw, spd, spawn_switch)
 	else:
 		var z := checkpoint_z + 2.0
+		var d := 0.0
 		if mode == Mode.RACE:
 			spd = 9.0 if state == State.RACE else 0.0
-		skier.respawn(terrain.course_point(z, 0.0), atan2(terrain.center_slope(z), 1.0), spd, spawn_switch and mode == Mode.PARK)
+		else:
+			d = _clear_lane(z)
+		skier.respawn(terrain.course_point(z, d), atan2(terrain.center_slope(z), 1.0), spd, spawn_switch and mode == Mode.PARK)
 	skier.controls = state == State.RACE
 	trails.break_tracks()
 	cam.snap()
 	hud.flash(0.32)
+
+
+## A centre-line Park checkpoint can sit on the kink rail or the down box, or
+## just above one: an instant bail, which the automatic respawn then repeats
+## forever. Shift sideways to a lane with no rail or box within the run-in.
+func _clear_lane(z: float) -> float:
+	for d in RESPAWN_LANES:
+		var clear := true
+		for r in terrain.rails:
+			var off: float = r.a.x - terrain.center_x(r.a.z)
+			if absf(off - d) < float(r.half_w) + RESPAWN_RAIL_GAP \
+					and float(r.b.z) > z - 3.0 and float(r.a.z) < z + RESPAWN_RUN_IN:
+				clear = false
+				break
+		if clear:
+			return d
+	return 0.0
 
 
 func _set_marker() -> void:
@@ -1530,15 +1555,13 @@ func _tick(delta: float) -> void:
 	if _play != null and (state == State.RACE or state == State.FINISHED):
 		for e in _play.events_at(_run_tick):
 			_run_event(e)
-		if _run_tick >= _play.length:
-			if state == State.FINISHED:
-				# A complete recording ends at the finish line, but its
-				# results stay visible until the viewer chooses to leave.
-				_update_finish_camera(delta)
-			else:
-				_reset_run()
-				_enter_title()
-				hud.replay_notice("END OF REPLAY")
+		# A complete recording ends at the finish line, but its results stay
+		# visible until the viewer chooses to leave, and the skier coasts to a
+		# stop below them as in the live run.
+		if _run_tick >= _play.length and state != State.FINISHED:
+			_reset_run()
+			_enter_title()
+			hud.replay_notice("END OF REPLAY")
 			return
 	match state:
 		State.COUNTDOWN:
@@ -1558,7 +1581,12 @@ func _tick(delta: float) -> void:
 		race_time += delta
 	if state == State.RACE or state == State.FINISHED:
 		if _play != null:
-			_play.play(_run_tick, skier)
+			if _run_tick < _play.length:
+				_play.play(_run_tick, skier)
+			else:
+				# Nothing was recorded after the finish: coast hands-off
+				# rather than holding the last tuck, edge or grab forever.
+				Replay.release(skier)
 		else:
 			_read_controls(delta)
 			if _rec != null:

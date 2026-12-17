@@ -114,6 +114,8 @@ The checks replay the first park jump at 60, 75 and 144 Hz against the same 240 
 
 `replay_reliability.gd` checks the F5/F6 workflow for full Park and Race, replay isolation and the mode-loading lock. Use a temporary Godot user-data directory when running it (on Linux, for example, `XDG_DATA_HOME="$(mktemp -d)" godot --headless --path ski_game --script res://tests/replay_reliability.gd`).
 
+`park_respawn.gd` checks that a Park respawn without a marker never lands on, or straight into, the centre-line kink rail or down box, which used to cause an endless bail-and-respawn loop.
+
 Targeted Godot headless test scripts in `ski_game/tests/`: `speed_check.gd`, `course_wayfinding.gd`, `camera_framing.gd`, `sound_feedback.gd`, and `hud_onboarding.gd`. Run each in the same way as `regression.gd`.
 
 ## Credits

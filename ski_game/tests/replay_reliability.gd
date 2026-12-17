@@ -95,6 +95,24 @@ func _finish_live(drive := false) -> void:
 		_axis(JOY_AXIS_TRIGGER_RIGHT, 0.0)
 
 
+## Play back to the finish tick, where the result must match the live run.
+func _watch_to_finish() -> void:
+	for i in MAX_RUN_TICKS:
+		if game.state != Game.State.RACE:
+			break
+		_steps(1)
+
+
+## Past its last recorded tick, a finished replay coasts hands-off to a stop
+## under the results instead of freezing the skier at finish-line speed.
+func _coasts_to_stop(run: Replay, what: String) -> void:
+	var finish_z := game.skier.pos.z
+	_steps(960)
+	_check(game.state == Game.State.FINISHED and game.hud.finish_box.visible and game._play == run
+			and game._run_tick > run.length and game.skier.speed < 0.3 and game.skier.pos.z > finish_z,
+			what + " replay froze at the finish instead of coasting to a stop")
+
+
 func _result() -> Array:
 	var s := game.skier
 	return [s.pos, s.vel, s.body_basis, game.race_time, game.score, game.penalty, game.bonus,
@@ -221,10 +239,11 @@ func _park() -> void:
 	_check(game.skier.assist == 1 and game.assist == 0, "Recorded assist event leaked into profile")
 	for key in [KEY_H, KEY_F2, KEY_F3]:
 		_tap(key)
-	_steps(park.length if park != null else 0)
+	_watch_to_finish()
+	_check(game.state == Game.State.FINISHED and game._play == park and game._run_tick == frozen_tick
+			and _result() == live, "Park replay did not reach the identical result")
+	_coasts_to_stop(park, "Park")
 	await process_frame
-	_check(game.state == Game.State.FINISHED and game.hud.finish_box.visible and game._play == park
-			and _result() == live, "Park replay did not hold the identical result")
 	_check(game.best_score == 1 and _profile() == profile, "Playback wrote the Park record or settings")
 	_tap(KEY_F6)
 	_check(game.state == Game.State.TITLE and _live_setup() == setup and game.last_replay == park
@@ -294,9 +313,11 @@ func _race_and_transitions() -> void:
 	var profile := _profile()
 	_tap(KEY_F6)
 	_check(game._play == race, "F6 selected a different recording than Race F5")
-	_steps(frozen_tick + 720)
-	_check(_result() == live and game.state == Game.State.FINISHED and _profile() == profile,
-			"Race playback changed splits, result, or profile")
+	_watch_to_finish()
+	_check(_result() == live and game.state == Game.State.FINISHED and game._run_tick == frozen_tick,
+			"Race playback changed splits or result")
+	_coasts_to_stop(race, "Race")
+	_check(_profile() == profile, "Race playback changed the profile")
 	_tap(KEY_ESCAPE)
 	_tap(KEY_F6)
 	_tap(KEY_ENTER)
