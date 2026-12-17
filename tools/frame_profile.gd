@@ -1,0 +1,93 @@
+extends SceneTree
+## A rendered Park/Race run. --fixed-fps fixes simulation deltas, NOT the timer.
+## Measure steady-state wall time between draws (no screenshot or disk I/O in the window).
+## Use tools/compare-frame-profile.py to compare two working trees.
+
+var game: SummitGame
+var warmup := 120
+var frames := 360
+var draw := 0
+var previous_usec := 0
+var durations := PackedInt64Array()
+var calls := PackedInt32Array()
+var primitives := PackedInt32Array()
+var first_state := {}
+var capture := ""
+
+
+func _initialize() -> void:
+	_start.call_deferred()
+
+
+func _start() -> void:
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--warmup="):
+			warmup = maxi(1, int(arg.get_slice("=", 1)))
+		elif arg.begins_with("--samples="):
+			frames = maxi(1, int(arg.get_slice("=", 1)))
+		elif arg.begins_with("--snapshot="):
+			capture = arg.trim_prefix("--snapshot=")
+	if DisplayServer.get_name() == "headless" or RenderingServer.get_current_rendering_method() != "forward_plus":
+		push_error("Use a real window with the Forward+ renderer; a headless run does not measure FPS.")
+		quit(2)
+		return
+	seed(2026)
+	durations.resize(frames)
+	calls.resize(frames)
+	primitives.resize(frames)
+	var scene := load("res://main.tscn") as PackedScene
+	game = scene.instantiate() as SummitGame
+	root.add_child(game)
+	current_scene = game
+	if not game.autopilot or game.quality != 2:
+		push_error("Expected --autoplay --quality=2.")
+		quit(2)
+		return
+	RenderingServer.frame_post_draw.connect(_on_draw)
+
+
+func _state() -> Dictionary:
+	return {
+		"tick": game._run_tick, "state": int(game.state), "mode": int(game.mode),
+		"rider": Array(PackedFloat32Array([game.skier.pos.x, game.skier.pos.y, game.skier.pos.z])),
+		"cam": str(game.cam.global_transform), "fov": game.cam.fov,
+		"speed": game.skier.speed, "gates": game.gates_passed, "score": game.score
+	}
+
+
+func _on_draw() -> void:
+	draw += 1
+	if draw == 1:
+		print("Profile warm-up: ", warmup, " frames on ", RenderingServer.get_video_adapter_name())
+	if draw < warmup:
+		return
+	if draw == warmup:
+		print("Profile sample: ", frames, " frames, ", root.size)
+		first_state = _state()
+		previous_usec = Time.get_ticks_usec()
+		return
+	var now := Time.get_ticks_usec()
+	var i := draw - warmup - 1
+	durations[i] = now - previous_usec
+	previous_usec = now
+	calls[i] = RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
+	primitives[i] = RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME)
+	if i + 1 < frames:
+		return
+	RenderingServer.frame_post_draw.disconnect(_on_draw)
+	var result := {
+		"frame_us": Array(durations), "draw_calls": Array(calls), "primitives": Array(primitives),
+		"start": first_state, "end": _state(), "warmup": warmup, "samples": frames,
+		"size": str(root.size), "quality": game.quality, "msaa": int(root.msaa_3d),
+		"ssao": game.env.ssao_enabled, "glow": game.env.glow_enabled,
+		"renderer": RenderingServer.get_current_rendering_method(), "gpu": RenderingServer.get_video_adapter_name(),
+		"godot": Engine.get_version_info().string, "vsync_mode": int(DisplayServer.window_get_vsync_mode())
+	}
+	if capture != "":
+		var image := root.get_texture().get_image()
+		if image == null or image.is_empty() or image.save_png(capture) != OK:
+			push_error("Could not save requested snapshot to " + capture)
+			quit(2)
+			return
+	print("SUMMIT_PROFILE ", JSON.stringify(result))
+	quit()
