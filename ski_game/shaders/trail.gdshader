@@ -17,11 +17,13 @@ void fragment() {
 	float edge = 1.0 - smoothstep(mix(0.55, 0.2, skid), 1.0, abs(u));
 	float n = texture(noise_tex, vec2(u * 0.25, UV.y * 0.6)).r;
 	float scrape = texture(noise_tex, vec2(u * 3.0, UV.y * 0.05)).r;
-	// carved groove: darker, compacted line
-	vec3 groove = vec3(0.70, 0.77, 0.88) * (0.88 + 0.15 * abs(u));
+	// A cool packed core and a lip of loose snow keep fresh ski marks
+	// distinct from the shallower groomer ridges. Skids stay diffuse.
+	vec3 groove = mix(vec3(0.43, 0.54, 0.70), vec3(0.97, 0.99, 1.0),
+			smoothstep(0.27, 0.83, abs(u)));
 	vec3 skidc = vec3(0.86, 0.89, 0.95) * (0.9 + 0.15 * scrape);
 	ALBEDO = mix(groove, skidc, skid);
 	ROUGHNESS = mix(0.35, 0.6, skid);
 	SPECULAR = 0.5;
-	ALPHA = edge * mix(0.75, 0.45 * (0.6 + 0.6 * n), skid);
+	ALPHA = edge * mix(0.88, 0.45 * (0.6 + 0.6 * n), skid);
 }

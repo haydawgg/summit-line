@@ -88,14 +88,24 @@ void fragment() {
 			* (1.0 - smoothstep(80.0, 160.0, dist));
 	float groomed = piste - bank;
 
-	// groomed corduroy, in 4.4 m groomer passes
-	float cph = lat.x / 0.24;
-	float cfw = fwidth(cph);
-	float cord_fade = groomed * (1.0 - smoothstep(0.12, 0.4, cfw)) * (1.0 - smoothstep(10.0, 45.0, dist));
-	pert.x += sin(cph * 6.2831853) * 0.075 * cord_fade;
-	float pass_pos = fract(lat.x / 4.4 + 0.27);
-	float seam = 1.0 - smoothstep(0.0, 0.025, abs(pass_pos - 0.5));
-	pert.x += seam * 0.10 * groomed * fine_fade * sign(pass_pos - 0.5);
+	// Reuse the snow noise for subtle steering drift and uneven compaction.
+	float across = lat.x + (med - 0.5) * 0.12;
+	float footprint = fwidth(across); // metres per pixel, before wrapping
+	float pass_x = (fract(across / 4.4 + 0.27) - 0.5) * 4.4;
+	float seam = (1.0 - smoothstep(0.0, 0.13, abs(pass_x)))
+			* (1.0 - smoothstep(0.04, 0.16, footprint)) * groomed * fine_fade;
+	pert.x -= seam * pass_x * 2.8;
+
+	// Forty comb teeth per 4.4 m pass. Average out the grooves before
+	// their spacing falls below two pixels. The wider seam lasts longer.
+	float pressure = groomed * fine_fade * (0.65 + 0.65 * sml);
+	float comb = pressure * (1.0 - smoothstep(0.014, 0.045, footprint));
+	float trough = 0.5 * pressure;
+	if (comb > 0.0) {
+		float phase = across * (6.2831853 / 0.11);
+		pert.x += sin(phase) * (0.16 * comb);
+		trough -= 0.5 * cos(phase) * comb;
+	}
 
 	// ---- mountain faces
 	// Gentle ground (normal.y above 0.92) can never expose rock or scour,
@@ -148,6 +158,8 @@ void fragment() {
 	}
 
 	vec3 snow_c = snow_color * (0.95 + 0.06 * big);
+	// Dense troughs hold a cooler shadow even in diffuse light.
+	snow_c *= vec3(1.0) - vec3(0.21, 0.145, 0.068) * (trough + seam);
 	// Dense blue snow on cut faces separates the groomed line from its shoulders.
 	snow_c *= mix(vec3(1.0), vec3(0.48, 0.71, 0.94), bank);
 	// wind-polished tone variation off piste
@@ -178,16 +190,22 @@ void fragment() {
 	shade = dist > 250.0 ? cloud_shade(wpos, dist, dpx, dpy) : 1.0;
 
 	// ---- glitter: sparse randomly oriented ice facets
-	vec3 cp = wpos * 24.0;
-	vec3 cell = floor(cp);
-	float h = hash13(cell);
-	vec3 f = fract(cp) - 0.5;
-	float rpx = max(0.2, fwidth(cp.x) * 0.7);
-	float dotm = 1.0 - smoothstep(rpx * 0.5, rpx, length(f.xz));
+	// The larger footprint axis matters at the low angles of a chase camera.
+	float facet_px = max(length(dpx), length(dpy)) * 24.0;
 	float sp_fade = (1.0 - smoothstep(5.0, 40.0, dist)) * sparkle * (1.0 - rock) * (1.0 - dye);
-	glint = step(0.90, h) * dotm * sp_fade;
-	vec3 facet = normalize(hash33(cell + 17.0) * 2.0 - 1.0 + vec3(0.0, 0.6, 0.0));
-	glint_n = (VIEW_MATRIX * vec4(facet, 0.0)).xyz;
+	glint = 0.0;
+	glint_n = NORMAL;
+	if (facet_px < 1.0 && sp_fade > 0.0) {
+		vec3 cp = wpos * 24.0;
+		vec3 cell = floor(cp);
+		float h = hash13(cell);
+		vec3 f = fract(cp) - 0.5;
+		float rpx = clamp(facet_px * 0.7, 0.2, 0.5);
+		float dotm = 1.0 - smoothstep(rpx * 0.5, rpx, length(f.xz));
+		glint = step(0.90, h) * dotm * sp_fade * (1.0 - smoothstep(0.45, 1.0, facet_px));
+		vec3 facet = normalize(hash33(cell + 17.0) * 2.0 - 1.0 + vec3(0.0, 0.6, 0.0));
+		glint_n = (VIEW_MATRIX * vec4(facet, 0.0)).xyz;
+	}
 }
 
 void light() {
