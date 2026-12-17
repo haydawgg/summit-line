@@ -143,12 +143,13 @@ func _test_replay() -> void:
 	game._process(1.0 / 60.0)
 	_check(game.cam.current, "Side view leaked onto the title")
 	_check(game.state == game.State.TITLE, "Replay did not end")
-	# Revision 2 has speed checks but still uses the original edge changes.
-	r.header["physics"] = 2
-	game.start_replay(r)
-	game._respawn()
-	_check(game.skier.physics_revision == 2 and not game.skier.legacy_brake,
-			"Speed-check replay lost its physics revision")
+	# Old speed checks (2) and edge releases (3) predate the landing-line fix.
+	for revision in [2, 3]:
+		r.header["physics"] = revision
+		game.start_replay(r)
+		game._respawn()
+		_check(game.skier.physics_revision == revision and not game.skier.legacy_brake,
+				"Respawn changed replay physics revision %d" % revision)
 	# A stored replay from before the braking revision has no physics field.
 	r.header.erase("physics")
 	game.start_replay(r)
@@ -725,14 +726,16 @@ func _test_rail_style(s: Skier) -> void:
 	for i in 10:
 		s.step(DT)
 	_check(s._rail_leave_amp > 0.15, "Pretzel-out animation did not play (%.2f)" % s._rail_leave_amp)
-	# Re-lock the same rail as a switch-up after clearing the exit timer.
+	# Re-lock the same rail facing the opposite way after a half-turn.
 	s._rail_exit_t = 0.0
 	s._pending_rail = {"idx": r_idx, "kind": r.kind, "rel": 0.0, "rel2": 0.0,
 		"dist": 0.0, "switchups": 0, "spin_on": 0.0}
 	s.state = Skier.St.AIR
 	s.pos = mid + Vector3.UP * 0.25
-	s.vel = flat * 6.0
-	s.body_basis = Basis(Vector3.UP.cross(flat).normalized(), Vector3.UP, flat)
+	s.vel = dir * 6.0 - Vector3.UP
+	s.takeoff_switch = false
+	s.air_yaw = PI
+	s.body_basis = Basis(Vector3.UP.cross(-flat).normalized(), Vector3.UP, -flat)
 	s._try_rail()
 	_check(s.on_rail and int(s._pending_rail.get("switchups", 0)) == 1 and s._switchup_t <= 0.001,
 		"Switch-up re-lock did not register")
