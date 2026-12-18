@@ -38,7 +38,8 @@ def arguments():
         p.add_argument(f"--{side}-quality", type=int, choices=range(3), default=2,
                        help="real F3 preset: 0 Low / 1 Medium / 2 High (default)")
         p.add_argument(f"--{side}-treatment", choices=("stock", "fxaa", "atlas-2048", "fixed-penumbra", "combined",
-                                                                 "range-240", "two-cascades", "near-shadows"),
+                                                                 "range-240", "two-cascades", "near-shadows", "no-ssao",
+                                                                 "low-ssao", "no-glow", "no-mist", "near-no-ssao"),
                        default="stock", help="optional benchmark-only override; combined applies all three")
     args = p.parse_args()
     if (min(args.pairs, args.warmup, args.frames, args.sim_hz) < 1
@@ -169,10 +170,16 @@ def main():
                             allowed.update(("msaa", "screen_aa"))
                         if treatment in ("combined", "fixed-penumbra"):
                             allowed.add("sun_angle")
-                        if treatment in ("near-shadows", "range-240"):
+                        if treatment in ("near-shadows", "near-no-ssao", "range-240"):
                             allowed.add("sun_shadow_m")
-                        if treatment in ("near-shadows", "two-cascades"):
+                        if treatment in ("near-shadows", "near-no-ssao", "two-cascades"):
                             allowed.update(("sun_shadow_mode", "sun_split_1"))
+                        if treatment in ("no-ssao", "near-no-ssao"):
+                            allowed.add("ssao")
+                        if treatment == "no-glow":
+                            allowed.add("glow")
+                        if treatment == "no-mist":
+                            allowed.add("mist")
                     same += tuple(k for k in applied if k not in allowed)
                 if any(a[k] != b[k] for k in same):
                     fields = ", ".join(k for k in same if a[k] != b[k])

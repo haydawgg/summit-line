@@ -15,10 +15,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {case: high-shadow-range, before: 2, after: 2, treatment: range-240}
-          - {case: high-shadow-splits, before: 2, after: 2, treatment: two-cascades}
-          - {case: high-near-shadows, before: 2, after: 2, treatment: near-shadows}
-          - {case: medium-near-shadows, before: 1, after: 1, treatment: near-shadows}
+          - {case: medium-no-ssao, before: 1, after: 1, treatment: no-ssao}
+          - {case: medium-low-ssao, before: 1, after: 1, treatment: low-ssao}
+          - {case: medium-no-glow, before: 1, after: 1, treatment: no-glow}
+          - {case: medium-no-mist, before: 1, after: 1, treatment: no-mist}
+          - {case: medium-near-no-ssao, before: 1, after: 1, treatment: near-no-ssao}
     steps:
       - uses: actions/checkout@v4
         with:

@@ -59,25 +59,33 @@ func _start() -> void:
 		return
 	# These overrides are diagnostic only. They never touch the player's settings.
 	if treatment not in ["stock", "fxaa", "atlas-2048", "fixed-penumbra", "combined",
-			"range-240", "two-cascades", "near-shadows"]:
+			"range-240", "two-cascades", "near-shadows", "no-ssao", "low-ssao", "no-glow", "no-mist", "near-no-ssao"]:
 		push_error("Unknown profile treatment: " + treatment)
 		quit(2)
 		return
 	if treatment in ["fxaa", "combined"]:
 		root.msaa_3d = Viewport.MSAA_DISABLED
 		root.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
-	if treatment in ["atlas-2048", "combined", "near-shadows"]:
+	if treatment in ["atlas-2048", "combined", "near-shadows", "near-no-ssao"]:
 		RenderingServer.directional_shadow_atlas_set_size(2048, true)
 	if treatment in ["fixed-penumbra", "combined"]:
 		# Keep filtered directional shadows and all cascades; disable variable penumbra only.
 		game.sun.light_angular_distance = 0.0
-	if treatment in ["range-240", "near-shadows"]:
+	if treatment in ["range-240", "near-shadows", "near-no-ssao"]:
 		game.sun.directional_shadow_max_distance = 240.0
-	if treatment in ["two-cascades", "near-shadows"]:
+	if treatment in ["two-cascades", "near-shadows", "near-no-ssao"]:
 		game.sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 		# A four-cascade 3% split is unsuitable for two maps: keep the skier and
 		# nearby features in the first map instead of switching at 7–11 metres.
 		game.sun.directional_shadow_split_1 = 0.15
+	if treatment in ["no-ssao", "near-no-ssao"]:
+		game.env.ssao_enabled = false
+	if treatment == "low-ssao":
+		RenderingServer.environment_set_ssao_quality(RenderingServer.ENV_SSAO_QUALITY_LOW, true, 0.5, 2, 50.0, 300.0)
+	if treatment == "no-glow":
+		game.env.glow_enabled = false
+	if treatment == "no-mist":
+		game.valley_mist.visible = false
 	RenderingServer.frame_post_draw.connect(_on_draw)
 
 
