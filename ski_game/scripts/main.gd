@@ -172,6 +172,7 @@ var _pads: Dictionary[int, Pad] = {}
 var _pad := Pad.new(-1)
 var _using_pad := false
 var _pad_charging := false
+var _rail_tap_pending := false
 # Gamepad rumble: short event pulses over a gentle continuous grip/rail buzz.
 var _rumble_pw := 0.0
 var _rumble_ps := 0.0
@@ -245,6 +246,7 @@ func _ready() -> void:
 	add_child(hud)
 	jump_card = JumpCard.new()
 	jump_card.setup(hud, jumps)
+	get_viewport().size_changed.connect(_frame_jump_preview)
 	hud.menus.chosen.connect(_on_menu)
 	ghost = RaceGhost.new()
 	add_child(ghost)
@@ -482,6 +484,7 @@ func _pad_connection_changed(device: int, connected: bool) -> void:
 	_pads.erase(device)
 	if _pad.device != device:
 		return
+	_rail_tap_pending = false
 	_stop_rumble()
 	_pad = Pad.new(-1)
 	_rumble_pt = 0.0
@@ -715,13 +718,19 @@ func _preview_jump(index: int) -> void:
 		return
 	jumps.picking = true
 	hud.title_box.hide()
+	_frame_jump_preview()
+
+
+func _frame_jump_preview() -> void:
+	if not jumps.picking:
+		return
 	var lip := terrain.course_point(jumps.ramp.lip)
 	var deck: float = jumps.ramp.t
 	var end := terrain.course_point(jumps.ramp.lip + deck)
 	cam.mode = ChaseCam.Mode.FIXED
 	cam.fixed_from = lip + Vector3(-8.0 - deck, 4.0 + deck * 0.25, -7.0)
 	cam.fixed_to = lip + Vector3(0, -0.5, -2.5)
-	cam.update_cam(0.0)
+	cam.fit_fixed_span(lip, end, JumpCard.PIN_MARGIN)
 	jump_card.preview(cam, lip, end)
 
 
@@ -1015,6 +1024,7 @@ func _update_mouse() -> void:
 
 
 func _set_paused(on: bool) -> void:
+	_rail_tap_pending = false
 	paused = on
 	hud.show_pause(on)
 
@@ -1380,6 +1390,7 @@ func _finish() -> void:
 
 
 func _respawn() -> void:
+	_rail_tap_pending = false
 	hud.clear_hints()
 	respawn_t = -1.0
 	_shaped_l = Vector2.ZERO
@@ -1601,7 +1612,7 @@ func _on_jump_report(info: Dictionary) -> void:
 		jump_log.pop_front()
 	hud.set_jumps(jump_log)
 	if _play == null and not autopilot and not jumps.active:
-		hud.jump_hint(info)
+		hud.jump_hint(info, skier)
 	if _telemetry_print or autopilot:
 		print(format_jump(info))
 
@@ -1727,6 +1738,10 @@ func _update_rumble(delta: float) -> void:
 # ------------------------------------------------------------- per frame --
 
 func _unhandled_input(event: InputEvent) -> void:
+	# _route_pad updates the held state, so detect the edge before routing,
+	# but accept it only below, after inactive devices and menus are filtered.
+	var pad_brake_press: bool = event is InputEventJoypadButton and event.button_index == JOY_BUTTON_B \
+			and event.pressed and not _pad.brake
 	if event is InputEventJoypadMotion or event is InputEventJoypadButton:
 		if not _route_pad(event):
 			return
@@ -1741,6 +1756,14 @@ func _unhandled_input(event: InputEvent) -> void:
 				or event.is_action_pressed("restart"):
 			hud.menus.back()
 		return
+	# A press and release can both arrive between rendered frames. Only a
+	# live rail uses brake as a one-shot command; on snow it remains a level.
+	if state == State.RACE and not paused and _play == null and not autopilot and skier.on_rail:
+		if event.is_action_pressed("brake") and not _pad.brake:
+			_rail_tap_pending = true
+			_using_pad = false
+		elif pad_brake_press and not Input.is_action_pressed("brake"):
+			_rail_tap_pending = true
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_F11:
 		fullscreen = DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_FULLSCREEN
 		_apply_display()
@@ -1998,6 +2021,7 @@ func _read_controls(dt := SUBSTEP) -> void:
 	var raw_r := Input.get_vector("upper_left", "upper_right", "upper_back", "upper_fwd", 0.0)
 	skier.in_pop = Input.get_action_strength("pop")
 	skier.in_tuck = Input.get_action_strength("tuck")
+	var last_brake := skier.in_brake
 	skier.in_brake = Input.get_action_strength("brake")
 	skier.in_grab_l = Input.is_action_pressed("grab_l")
 	skier.in_grab_r = Input.is_action_pressed("grab_r")
@@ -2013,6 +2037,16 @@ func _read_controls(dt := SUBSTEP) -> void:
 	skier.in_tuck = maxf(skier.in_tuck, _pad.rt)
 	if _pad.brake:
 		skier.in_brake = 1.0
+	if _rail_tap_pending:
+		# Preserve the edge in the existing recorded brake channel. If the
+		# previous tick was held, replay the release first, then the press
+		# one fixed tick later. Never carry the pulse off the rail.
+		if skier.on_rail and last_brake > 0.35:
+			skier.in_brake = 0.0
+		else:
+			if skier.on_rail:
+				skier.in_brake = 1.0
+			_rail_tap_pending = false
 	skier.in_grab_l = skier.in_grab_l or _pad.grab_l
 	skier.in_grab_r = skier.in_grab_r or _pad.grab_r
 	var target_r := shape_stick(raw_r, STICK_DEAD_UPPER)

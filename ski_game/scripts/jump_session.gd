@@ -162,6 +162,9 @@ func tip() -> String:
 		return "Early pop. Hold a little longer on the next try."
 	if float(report.timing) > 0.06:
 		return "Late pop. Release as you cross the blue line."
+	# Explain why this forgiving S drill does not teach one universal pop point.
+	if selected == 0 and (gained & LAND):
+		return "Full Park has a longer run-in. At speed, pop before the blue line."
 	if not (stamps[selected] & GRAB):
 		return "Hold Q / E or LB / RB for %.2f s in the air." % Tricks.GRAB_MIN_HOLD
 	if not (stamps[selected] & ROTATE):

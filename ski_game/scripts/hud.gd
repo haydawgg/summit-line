@@ -306,6 +306,10 @@ var race_gates := 36
 const ACCENT := Color(1.0, 0.85, 0.3)
 const LIP_LOOKAHEAD := 2.1
 const RELEASE_LEAD := 0.14 # cue just before the lip to allow time to react
+# Calibrated on the opening S: the short drill reaches the ramp around 11 m/s,
+# the full tucked run-in above 14. This is advice, not a physics limit.
+const FAST_S_DOWNHILL_SPEED := 14.0
+const FAST_S_POP_WINDOW := 3.6 # metres: on the ramp face, not at its foot
 var hints_enabled := true
 var hint_panel: ColorRect
 var hint_title: Label
@@ -753,17 +757,43 @@ static func _landing_tip(j: Dictionary) -> String:
 	return "Body tilted %.0f°. Match your skis to the slope." % float(j.tilt)
 
 
-func jump_hint(j: Dictionary) -> void:
+# Limit the special advice to the actual warm-up ramp, not every S on the hill.
+static func _fast_warmup(s: Skier, eta: float) -> bool:
+	if not s.terrain.park or s.vel.z < FAST_S_DOWNHILL_SPEED:
+		return false
+	var first := s.terrain.features[0]
+	return is_equal_approx(eta, (first.lip - s.pos.z) / s.vel.z)
+
+
+func jump_hint(j: Dictionary, s: Skier) -> void:
 	_feedback_left = 0.0
 	if not hints_enabled:
 		return
 	_feedback_result = j.result
+	# The landing report has its real takeoff, rather than the last cue shown.
+	# A straight hop alongside the ramp is not a fast S jump.
+	var cleared_warmup := false
+	var long_landing := false
+	if s.terrain.park and j.get("source") == "ground" and j.has("pos"):
+		var first := s.terrain.features[0]
+		var p: Vector3 = j.pos
+		var on_warmup: bool = p.z >= first.z0 and p.z <= first.lip + 1.0 \
+				and absf(p.x - s.terrain.center_x(p.z) - first.d) <= first.w * 0.5
+		cleared_warmup = on_warmup and s.pos.z > first.lip + first.t
+		# Use actual touchdown beyond the downslope and transition, not a
+		# guess from the launch speed (the report includes upward pop speed).
+		var end_of_landing: float = first.lip + first.t + Terrain.KNUCKLE + first.lin + Terrain.TRANS
+		long_landing = on_warmup and s.pos.z > end_of_landing
 	if j.result in ["sketchy", "crash"] and j.has("tilt"):
 		_feedback = _landing_tip(j)
+		if long_landing and j.result == "crash" and j.tilt <= j.tol_tilt and j.yaw_err <= j.tol_yaw:
+			_feedback = "Hard impact on S. Ease off tuck or pop before the blue line."
 	elif j.result != "clean" or is_nan(float(j.lip_dist)):
 		return
 	elif float(j.pop) < 0.0:
 		_feedback = "For more air, hold Space / LT and release at the lip."
+	elif cleared_warmup and float(j.timing) < -RELEASE_LEAD:
+		_feedback = "Clean S. That earlier pop cleared the deck."
 	elif float(j.timing) < -RELEASE_LEAD:
 		_feedback = "Early pop. Hold a little longer on the next ramp."
 	elif float(j.timing) > 0.06:
@@ -884,17 +914,27 @@ func update_hints(s: Skier, elapsed: float, live: bool, delta: float, jump_pract
 		return
 	var eta := _lip_eta(s)
 	if is_finite(eta):
-		var progress := (LIP_LOOKAHEAD - eta) / (LIP_LOOKAHEAD - RELEASE_LEAD)
-		if eta <= RELEASE_LEAD:
+		var fast_s := _fast_warmup(s, eta)
+		var lead := RELEASE_LEAD
+		if fast_s:
+			var first := s.terrain.features[0]
+			# An instant release at the foot of the S can land on the deck.
+			# Keep the window on the working ramp face, with room to react.
+			lead = minf(FAST_S_POP_WINDOW, first.lr * 0.75) / s.vel.z
+		var progress := (LIP_LOOKAHEAD - eta) / (LIP_LOOKAHEAD - lead)
+		if eta <= lead:
 			if s.pop_charge > 0.0:
-				_hint("RELEASE   SPACE / LT", "Pop off the lip.", 1.0)
+				_hint("RELEASE   SPACE / LT", "Fast S: pop before the blue line." if fast_s else "Pop off the lip.", 1.0)
 			else:
 				hint_panel.visible = false
 		elif s.in_pop > 0.22 and s.pop_charge == 0.0:
 			_hint("LET GO, THEN HOLD   SPACE / LT", "Start a fresh charge for this jump.", progress)
 		else:
-			_hint("HOLD   SPACE / LT" if s.pop_charge == 0.0 else "POP   ·   KEEP HOLDING",
-					"Release at the lip as the bar fills.", progress)
+			var detail := "Release at the lip as the bar fills."
+			if fast_s:
+				detail = "Fast S: ease off tuck (Shift / RT). Pop before the blue line." if s.in_tuck > 0.2 \
+						else "Fast S: pop before the blue line to shorten your flight."
+			_hint("HOLD   SPACE / LT" if s.pop_charge == 0.0 else "POP   ·   KEEP HOLDING", detail, progress)
 	elif _feedback_left > 0.0:
 		var title := "TECHNIQUE" if _feedback_result == "" else _feedback_result.to_upper() + " LANDING"
 		_hint(title, _feedback)
