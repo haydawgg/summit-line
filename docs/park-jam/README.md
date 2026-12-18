@@ -2,7 +2,9 @@
 
 **Try it:** press **K / D-pad Down** on the Park title. Choose the long box on skier's left or the down rail on skier's right. R/Y ends the current run, advances from a scorecard, or returns from replay. The score is for one real attempt; unlanded slots stay zero.
 
-## Native preview
+**Reviewing a whole series:** [Selecting, watching and saving any of the three takes, with a matched before/after clip](take-review/README.md).
+
+## Original mode preview
 
 [**Watch the continuous gameplay clip**](gameplay.mp4) (22.05 s, 960×540, 20 fps, silent). This is a captured Godot viewport, not a mockup. The clip starts on the Park title and follows one long-box attempt through its scorecard. It is compressed for the PR; [the original render run is here](https://github.com/haydawgg/summit-line/actions/runs/50242851673).
 
