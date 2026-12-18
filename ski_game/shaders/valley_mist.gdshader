@@ -1,8 +1,8 @@
 shader_type spatial;
 render_mode unshaded, cull_front, depth_draw_never, fog_disabled;
 
-// A single open, depth-tested shell beyond the treeline. The breeze
-// follows the movement of the existing cloud shadows on the mountain.
+// Depth-tested perimeter only; nearby jumps, gates and the skier are in front.
+// This is a stationary inversion along the valley, not camera-following fog.
 uniform sampler2D cloud_tex : filter_linear_mipmap, repeat_enable;
 uniform vec3 sun_dir;
 uniform vec2 valley_end; // distance and relative height, metres
@@ -13,20 +13,23 @@ void vertex() {
 }
 
 void fragment() {
-	// The belt slopes gently into the valley. Sample noise in world
-	// coordinates so there's no seam and no drift as the camera turns.
-	float altitude = world_pos.y - clamp(world_pos.z / valley_end.x, 0.0, 1.0) * valley_end.y;
-	vec2 p = world_pos.xz * 0.00019 + vec2(0.0034, 0.0013) * TIME;
-	p.y += altitude * 0.0013;
-	float base = texture(cloud_tex, p).r;
-	float detail = texture(cloud_tex, p * 3.1 + 0.37).r;
-	float mist = mix(base, detail, 0.29);
-	float altitude_fade = smoothstep(-180.0, 35.0, altitude)
-			* (1.0 - smoothstep(90.0, 370.0, altitude));
-	float facing = max(dot(normalize(world_pos - CAMERA_POSITION_WORLD), sun_dir), 0.0);
-	float scatter = pow(facing, 6.0);
-	float edge = smoothstep(0.4, 0.76, mist);
-	vec3 light = mix(vec3(0.46, 0.61, 0.82), vec3(1.34, 0.92, 0.53), scatter);
-	ALBEDO = light * (0.85 + edge * 0.28);
-	ALPHA = altitude_fade * edge * 0.68;
+	float altitude = world_pos.y
+			- clamp(world_pos.z / max(valley_end.x, 1.0), 0.0, 1.0) * valley_end.y;
+	// Long wind lanes, not vertical noise smeared over the whole mountain.
+	// Move wisps slowly through a stable height profile; no moving shell.
+	vec2 uv = world_pos.xz * vec2(0.00024, 0.00013);
+	// This project uses Godot's 3,600 s shader clock. Whole repeats on each
+	// axis leave a continuous bank when a long session wraps back to zero.
+	float phase = TIME / 3600.0;
+	float mass = texture(cloud_tex, uv + vec2(phase, phase)).r;
+	float wisp = texture(cloud_tex, uv * vec2(2.1, 4.2) + vec2(2.0 * phase, phase) + 0.37).r;
+	float deck = 65.0 + (mass - 0.5) * 150.0 + (wisp - 0.5) * 30.0;
+	float above = altitude - deck;
+	float inversion = smoothstep(-200.0, -50.0, above) * (1.0 - smoothstep(-12.0, 75.0, above));
+	float crest = 1.0 - smoothstep(0.0, 36.0, abs(above));
+	float gaps = smoothstep(0.30, 0.72, mass * 0.76 + wisp * 0.24);
+	float facing = clamp(dot(normalize(world_pos - CAMERA_POSITION_WORLD), sun_dir), 0.0, 1.0);
+	vec3 shade = mix(vec3(0.47, 0.62, 0.78), vec3(0.85, 0.85, 0.81), crest * 0.63);
+	ALBEDO = mix(shade, vec3(1.08, 0.93, 0.75), pow(facing, 5.0) * (0.35 + crest * 0.65));
+	ALPHA = inversion * gaps * 0.53;
 }

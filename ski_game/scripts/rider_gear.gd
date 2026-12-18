@@ -1,6 +1,6 @@
 extends RefCounted
-## Rigid, shared race equipment. Colours are cut into the meshes, not stacked
-## decal planes; each of the ski/binding, boot and lens is a single surface.
+## Race-kit meshes and bind-space garment mapping. Equipment finishes are
+## cut into the geometry rather than stacked onto it with decal planes.
 
 const INK := Color("11213b")
 const SLATE := Color("384960")
@@ -11,6 +11,23 @@ const FLAME := Color("e7471e")
 const TEAL := Color("008b9b")
 
 var _st := SurfaceTool.new()
+
+
+## Front and back share an original printed panel. The sign of bind-space Z
+## orients the type; it stays attached when a skinned spine folds or twists.
+## The side of the print is symmetric, so the flank needs no UV seam vertex.
+static func add_shell_uvs(arrays: Array, center_y: float) -> void:
+	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var print_uv := PackedVector2Array()
+	var facing := PackedVector2Array()
+	print_uv.resize(verts.size())
+	facing.resize(verts.size())
+	for i in verts.size():
+		var p := verts[i]
+		print_uv[i] = Vector2(0.5 + p.x / 0.466, 0.5 - (p.y - center_y) / 0.784)
+		facing[i] = Vector2(p.z, 0.0)
+	arrays[Mesh.ARRAY_TEX_UV] = print_uv
+	arrays[Mesh.ARRAY_TEX_UV2] = facing
 
 
 func _begin() -> void:
@@ -116,7 +133,16 @@ func ski() -> ArrayMesh:
 		])
 		if i > 0:
 			var finish := [SKI[i - 1][3], INK, STEEL, SKI[i - 1][4], STEEL, INK]
-			for j in 6:
+			# Thin graphite rails frame the topsheet; on edge the bevel turns
+			# to the light and separates the loaded ski from bright snow.
+			var last_l := prior[0].lerp(prior[1], 0.125) + Vector3.UP * 0.002
+			var last_r := prior[1].lerp(prior[0], 0.125) + Vector3.UP * 0.002
+			var next_l := ring[0].lerp(ring[1], 0.125) + Vector3.UP * 0.002
+			var next_r := ring[1].lerp(ring[0], 0.125) + Vector3.UP * 0.002
+			_quad(prior[0], last_l, next_l, ring[0], INK)
+			_quad(last_l, last_r, next_r, next_l, finish[0])
+			_quad(last_r, prior[1], ring[1], next_r, INK)
+			for j in range(1, 6):
 				var k := (j + 1) % 6
 				_quad(prior[j], prior[k], ring[k], ring[j], finish[j])
 		if i == 0:
@@ -144,6 +170,67 @@ func boot() -> ArrayMesh:
 			[0.291, 0.077, -0.091, 0.058, INK], [0.304, 0.068, -0.084, 0.054, INK]])
 	_shell([[0.117, 0.061, 0.045, 0.085, INK], [0.141, 0.055, 0.047, 0.074, GOLD]])
 	_shell([[0.199, 0.074, -0.019, 0.052, GOLD], [0.215, 0.074, -0.015, 0.052, GOLD]])
+	return _end()
+
+
+## Open-face helmet, not a sphere around the entire head. The brow clears
+## the goggles while the same shell drops around each ear and the nape.
+## Crown, vents and rear sight stripe cost one opaque surface.
+func helmet() -> ArrayMesh:
+	_begin()
+	_st.set_smooth_group(0)
+	const SIDES := 32
+	var sections: Array[PackedVector3Array] = []
+	for i in 9:
+		var ring := PackedVector3Array()
+		for j in SIDES:
+			var a := TAU * j / float(SIDES)
+			var x := cos(a)
+			var z := sin(a)
+			var ear := smoothstep(0.50, 0.94, absf(x)) * (1.0 - smoothstep(0.20, 0.75, z))
+			var cut := lerpf(-0.061, 0.022, smoothstep(0.0, 0.78, z)) - 0.030 * ear
+			var y: float
+			var r: float
+			match i:
+				0: y = cut + 0.006; r = 0.103
+				1: y = cut; r = 0.113
+				2: y = lerpf(cut, 0.040, 0.40); r = 0.122
+				3: y = 0.040; r = 0.126
+				4: y = 0.061; r = 0.119
+				5: y = 0.083; r = 0.103
+				6: y = 0.102; r = 0.081
+				7: y = 0.115; r = 0.051
+				_: y = 0.121; r = 0.024
+			if i == 4 and z < -0.45 and absf(x) > 0.25 and absf(x) < 0.77:
+				r -= 0.004  # two recessed outlets at the back of the shell
+			ring.append(Vector3(r * x, y, r * z))
+		sections.append(ring)
+	for i in sections.size() - 1:
+		var row := sections[i]
+		var next := sections[i + 1]
+		for j in SIDES:
+			var k := (j + 1) % SIDES
+			var a := TAU * (j + 0.5) / float(SIDES)
+			var x := cos(a)
+			var z := sin(a)
+			var finish := ICE
+			if i == 0 or (i == 1 and z < 0.65):
+				finish = INK
+			elif i == 3 and z < -0.45 and absf(x) > 0.25 and absf(x) < 0.77:
+				finish = SLATE
+			elif absf(x) < 0.27 and (z < 0.0 or i >= 5):
+				finish = TEAL
+			elif x > 0.27 and x < 0.44 and (z < 0.0 or i >= 5):
+				finish = INK
+			_quad(row[j], row[k], next[k], next[j], finish)
+	# A shallow dome, with no degenerate triangles at the apex.
+	var top := sections[-1]
+	for j in SIDES:
+		var k := (j + 1) % SIDES
+		_st.set_color(ICE.srgb_to_linear())
+		_st.add_vertex(top[j])
+		_st.add_vertex(top[k])
+		_st.add_vertex(Vector3.UP * 0.123)
 	return _end()
 
 
@@ -192,4 +279,40 @@ func armband() -> ArrayMesh:
 				var k := (j + 1) % 16
 				_quad(prior[j], prior[k], ring[k], ring[j], bands[i - 1][2])
 		prior = ring
+	return _end()
+
+
+## +Y runs from hand to tip along Skier._seg. One tapered matte shaft, molded
+## grip and bright ferrule per pole. The contrasting lower band stays legible
+## against the snow on a pole plant, without full-shaft mirror highlights.
+func pole(length: float) -> ArrayMesh:
+	_begin()
+	var half := length * 0.5
+	var profile := [
+		[-half, 0.014, INK], [-half + 0.008, 0.021, INK],
+		[-half + 0.026, 0.020, SLATE], [-half + 0.044, 0.015, INK],
+		[-half + 0.126, 0.015, INK], [-half + 0.135, 0.020, SLATE],
+		[-half + 0.148, 0.018, TEAL], [-half + 0.160, 0.011, TEAL],
+		[-half + 0.28, 0.010, ICE], [-half + 0.33, 0.010, INK],
+		[half - 0.32, 0.008, GOLD], [half - 0.21, 0.008, FLAME],
+		[half - 0.13, 0.009, INK], [half - 0.06, 0.009, STEEL],
+		[half - 0.015, 0.005, SLATE], [half, 0.002, SLATE],
+	]
+	var prev := PackedVector3Array()
+	for i in profile.size():
+		var row: Array = profile[i]
+		var ring := PackedVector3Array()
+		for j in 8:
+			var a := TAU * j / 8.0
+			ring.append(Vector3(cos(a) * row[1], row[0], sin(a) * row[1]))
+		for j in 8:
+			var k := (j + 1) % 8
+			if i > 0:
+				_quad(prev[j], prev[k], ring[k], ring[j], profile[i - 1][2])
+			if i == 0 or i == profile.size() - 1:
+				_st.set_color((row[2] as Color).srgb_to_linear())
+				_st.add_vertex(Vector3(0.0, row[0], 0.0))
+				_st.add_vertex(ring[k] if i == 0 else ring[j])
+				_st.add_vertex(ring[j] if i == 0 else ring[k])
+		prev = ring
 	return _end()

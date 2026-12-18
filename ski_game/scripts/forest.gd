@@ -1,19 +1,17 @@
 class_name Forest
 extends Node3D
-## Procedural snow-covered conifers, instanced per spatial cell with two LODs.
+## Procedural snow-covered conifers, instanced per spatial cell with four LODs.
 
 const CELL := 200.0
 const MAX_TREES := 22000
 
-var _rng := RandomNumberGenerator.new()
-
 
 func build(terrain: Terrain, mat: Material) -> void:
-	_rng.seed = 4242
-	var hi := _make_pine(8, 11, 1)
-	var mid := _make_pine(5, 7, 2)
-	var lo := _make_pine(3, 5, 3)
-	var far := _make_far_pine()
+	var hi := _make_spruce(8, 7)
+	var mid := _make_spruce(5, 5)
+	var lo := _make_distant_spruce(false)
+	var far := _make_distant_spruce(true)
+	var crown_bounds := hi.get_aabb().merge(mid.get_aabb()).merge(lo.get_aabb()).merge(far.get_aabb())
 	for m in [hi, mid, lo, far]:
 		m.surface_set_material(0, mat)
 
@@ -65,18 +63,27 @@ func build(terrain: Terrain, mat: Material) -> void:
 
 	for key in cells:
 		var list: Array = cells[key]
-		_add_lod(list, hi, 0.0, 280.0)
-		_add_lod(list, mid, 280.0, 700.0)
-		_add_lod(list, lo, 700.0, 1800.0)
+		# Every LOD must measure distance from the same cell centre, even
+		# though its crown mesh has different bounds. Allow for wind sway.
+		var xf: Transform3D = list[0][0]
+		var bounds := xf * crown_bounds
+		for index in range(1, list.size()):
+			xf = list[index][0]
+			bounds = bounds.merge(xf * crown_bounds)
+		bounds = bounds.grow(1.5)
+		_add_lod(list, hi, 0.0, 280.0, bounds)
+		_add_lod(list, mid, 280.0, 700.0, bounds)
+		_add_lod(list, lo, 700.0, 1800.0, bounds)
 		# Out to where fog is about 94% opaque, so the treeline never visibly ends.
-		_add_lod(list, far, 1800.0, 9000.0)
+		_add_lod(list, far, 1800.0, 9000.0, bounds)
 
 
-func _add_lod(list: Array, mesh: Mesh, begin: float, end: float) -> void:
+func _add_lod(list: Array, mesh: Mesh, begin: float, end: float, bounds: AABB) -> void:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_custom_data = true
 	mm.mesh = mesh
+	mm.custom_aabb = bounds
 	mm.instance_count = list.size()
 	for i in list.size():
 		mm.set_instance_transform(i, list[i][0])
@@ -96,99 +103,152 @@ func _add_lod(list: Array, mesh: Mesh, begin: float, end: float) -> void:
 
 # ---------------------------------------------------------------- mesh ----
 
-## Two stacked cones for distant trees (32 triangles). Normals are tilted
-## up so the shader dusts them with roughly the snow cover of the near trees.
-func _make_far_pine() -> ArrayMesh:
+# All four detail levels share the same crown envelope. Only copies get
+# rotated/scaled; the tree line is still submitted in the original cell draws.
+const LEADER_Y := 10.4
+# Vertex UV.x is snow load; UV.y is ambient exposure (negative for bark).
+const BARK := Vector2(0.0, -0.62)
+const SHADE := Vector2(0.0, 0.55)
+
+
+# A slightly windswept stem, shared by the detailed whorls and the distant
+# crown shells. Random instance yaw keeps it from leaning one way everywhere.
+func _stem(y: float) -> Vector3:
+	var crown := clampf(y / LEADER_Y, 0.0, 1.0)
+	return Vector3(0.49 * crown * crown, y, -0.18 * crown * crown)
+
+
+func _tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3,
+		na: Vector3, nb: Vector3, nc: Vector3, ca: Vector2, cb: Vector2, cc: Vector2, outward: Vector3) -> void:
+	# Godot front faces wind clockwise. Winding is independent of the soft
+	# normals so the shadow caster still matches the silhouette.
+	if (b - a).cross(c - a).dot(outward) > 0.0:
+		var p := b; b = c; c = p
+		var n := nb; nb = nc; nc = n
+		var tint := cb; cb = cc; cc = tint
+	st.set_uv(ca); st.set_normal(na); st.add_vertex(a)
+	st.set_uv(cb); st.set_normal(nb); st.add_vertex(b)
+	st.set_uv(cc); st.set_normal(nc); st.add_vertex(c)
+
+
+func _radial(angle: float) -> Vector3:
+	return Vector3(cos(angle), 0.0, sin(angle))
+
+
+# A trunk and dark, narrow foliage cores keep the interior
+# filled behind the gaps. Only the outer boughs need individually modelled tips.
+func _trunk(st: SurfaceTool) -> void:
+	for i in 5:
+		var d0 := _radial(i * TAU / 5.0)
+		var d1 := _radial((i + 1) * TAU / 5.0)
+		var b0 := _stem(-0.55) + d0 * 0.20
+		var b1 := _stem(-0.55) + d1 * 0.20
+		var t0 := _stem(8.6) + d0 * 0.065
+		var t1 := _stem(8.6) + d1 * 0.065
+		var out := (d0 + d1).normalized()
+		_tri(st, b0, b1, t0, d0, d1, d0, BARK, BARK, BARK, out)
+		_tri(st, b1, t1, t0, d1, d1, d0, BARK, BARK, BARK, out)
+
+
+# At piste-side distance the mountainside is made of overlapping snow-loaded
+# boughs, not concentric star-shaped skirts. Each shoot has a
+# raised spine, swept shoulders, a drooping green tip, and an opaque underside.
+func _bough(st: SurfaceTool, y: float, angle: float, length: float, width: float,
+		hang: float, twist: float, shelter: float, split_tip: bool) -> void:
+	var d := _radial(angle)
+	var t := Vector3(-d.z, 0.0, d.x)
+	var origin := _stem(y)
+	var root := origin + Vector3.UP * (length * 0.30) - d * 0.04
+	var crest := origin + d * (length * 0.43) + Vector3.UP * (length * 0.22) + t * twist
+	var shoulder := origin + d * (length * 0.54) - Vector3.UP * (length * 0.06)
+	var left := shoulder - t * width
+	var right := shoulder + t * (width * 0.88) + d * (length * 0.08)
+	var tip := origin + d * length + t * (twist * 1.8) - Vector3.UP * hang
+	var nl := (Vector3.UP * 0.72 + d * 0.25 - t * 0.72).normalized()
+	var nr := (Vector3.UP * 0.72 + d * 0.25 + t * 0.72).normalized()
+	var nt := (d + Vector3.UP * 0.26).normalized()
+	var end_color := Vector2(0.13, 0.90)
+	var side_color := Vector2(0.50, 0.86)
+	var top_color := Vector2(shelter, 0.98)
+	var root_color := Vector2(0.50, 0.65)
+	var down := Vector3.DOWN
+	_tri(st, root, left, crest, Vector3.UP, nl, Vector3.UP, root_color, side_color, top_color, Vector3.UP)
+	_tri(st, root, crest, right, Vector3.UP, Vector3.UP, nr, root_color, top_color, side_color, Vector3.UP)
+	# Occasionally a low, mature branch forks into two hanging sprays.
+	# The wide, irregular breaks read at speed; no alpha-cutout needle cards.
+	var fringe: Array[Vector3] = [left, tip, right]
+	if split_tip:
+		fringe = [left, tip - t * width * 0.56,
+				tip - d * length * 0.22 + Vector3.UP * length * 0.135,
+				tip + t * width * 0.61 - d * length * 0.09 + Vector3.UP * length * 0.055, right]
+	for j in fringe.size() - 1:
+		var a := fringe[j]
+		var b := fringe[j + 1]
+		var first := j == 0
+		var last := j == fringe.size() - 2
+		_tri(st, crest, a, b, Vector3.UP, nl if first else nt, nr if last else nt,
+				top_color, side_color if first else end_color, side_color if last else end_color, Vector3.UP)
+		_tri(st, root, b, a, down, down, down, SHADE, SHADE, SHADE, down)
+
+
+# Angular, opaque shell; no transparency sorting, textures or extra surfaces.
+# The short crowns share this with both skyline LODs. Undersides are separate
+# only where they can be seen from the slope.
+func _shell(st: SurfaceTool, bottom: float, top: float, radius: float, sides: int,
+		phase: float, snow: float, closed: bool) -> void:
+	var apex := _stem(top)
+	var rim := PackedVector3Array()
+	var norms := PackedVector3Array()
+	for i in sides:
+		var d := _radial(phase + TAU * i / sides)
+		var tooth := 1.0 if i % 2 == 0 else 0.78
+		rim.append(_stem(bottom) + d * radius * tooth - Vector3.UP * radius * (0.16 if i % 2 == 0 else 0.01))
+		norms.append((d * 0.76 + Vector3.UP * 0.66).normalized())
+	var high := Vector2(snow, 0.90)
+	var low := Vector2(snow * 0.60, 0.70)
+	for i in sides:
+		var j := (i + 1) % sides
+		_tri(st, apex, rim[i], rim[j], Vector3.UP, norms[i], norms[j], high, low, low, norms[i] + norms[j])
+		if closed:
+			_tri(st, _stem(bottom + 0.15), rim[i], rim[j], Vector3.DOWN, Vector3.DOWN, Vector3.DOWN,
+					SHADE, SHADE, SHADE, Vector3.DOWN)
+
+
+func _make_spruce(tiers: int, lower_boughs: int) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var sides := 8
-	for tier in [[0.6, 6.4, 2.8], [4.6, 10.6, 1.7]]:
-		var y0: float = tier[0]
-		var apex := Vector3(0, tier[1], 0)
-		var r: float = tier[2]
-		var c_apex := Color(1.0, 1.0, 1.0)
-		var c_rim := Color(1.0, 1.0, 0.6)
-		for i in sides:
-			var d0 := Vector3(cos(float(i) / sides * TAU), 0, sin(float(i) / sides * TAU))
-			var d1 := Vector3(cos(float(i + 1) / sides * TAU), 0, sin(float(i + 1) / sides * TAU))
-			var n0 := (d0 * 0.75 + Vector3.UP * 0.66).normalized()
-			var n1 := (d1 * 0.75 + Vector3.UP * 0.66).normalized()
-			var p0 := d0 * r + Vector3(0, y0, 0)
-			var p1 := d1 * r + Vector3(0, y0, 0)
-			_tri(st, apex, p0, p1, Vector3.UP, n0, n1, c_apex, c_rim, c_rim, (n0 + n1).normalized())
-			var under := Color(1.0, 0.0, 0.3)
-			_tri(st, Vector3(0, y0 + 0.8, 0), p0, p1, Vector3.DOWN, Vector3.DOWN, Vector3.DOWN, under, under, under, Vector3.DOWN)
+	_trunk(st)
+	_shell(st, 1.62, 5.80, 1.52, 5, 0.13, 0.24, false)
+	_shell(st, 4.12, 8.22, 1.16, 5, 1.12, 0.30, false)
+	_shell(st, 7.10, LEADER_Y, 0.74, 6, 0.73, 0.60, true)
+	for i in tiers:
+		# The medium tree samples the same whorl heights and handedness.
+		var whorl := roundi(7.0 * i / (tiers - 1))
+		var f := whorl / 7.0
+		var y := 1.84 + 7.58 * f
+		var radius := lerpf(2.93, 0.48, pow(f, 1.45))
+		var count := lower_boughs - roundi(f * 2.0)
+		# Golden-angle offsets keep the outline from stacking into spokes.
+		var phase := 2.39996 * whorl
+		for arm in count:
+			var phase_id := whorl * 1.89 + arm * 2.91
+			var angle := phase + arm * TAU / count + 0.09 * sin(phase_id * 1.81)
+			var length := radius * (0.96 + 0.13 * sin(phase_id + 1.1))
+			var width := length * 0.63 * tan(PI / count)
+			var hang := length * (0.27 + 0.075 * cos(phase_id))
+			_bough(st, y + 0.12 * sin(phase_id), angle, length, width, hang,
+					length * 0.06 * sin(phase_id * 1.35), 0.88 + 0.11 * cos(phase_id * 1.7),
+					lower_boughs > 5 and whorl < 6 and (arm + whorl) % 5 == 0)
 	st.index()
 	return st.commit()
 
 
-func _tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, na: Vector3, nb: Vector3, nc: Vector3,
-		ca: Color, cb: Color, cc: Color, outward: Vector3) -> void:
-	# Godot front faces are clockwise; make sure the face points "outward".
-	if (b - a).cross(c - a).dot(outward) > 0.0:
-		var t := b; b = c; c = t
-		var tn := nb; nb = nc; nc = tn
-		var tc := cb; cb = cc; cc = tc
-	st.set_color(ca); st.set_normal(na); st.add_vertex(a)
-	st.set_color(cb); st.set_normal(nb); st.add_vertex(b)
-	st.set_color(cc); st.set_normal(nc); st.add_vertex(c)
-
-
-func _make_pine(tiers: int, pts: int, seed_v: int) -> ArrayMesh:
-	_rng.seed = 777 + seed_v
+func _make_distant_spruce(far: bool) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var height := 10.0
-	var base_y := 1.3
-	var bark_c := Color(0.0, 0.0, 0.55)
-
-	# trunk
-	var sides := 6
-	for i in sides:
-		var a0 := float(i) / sides * TAU
-		var a1 := float(i + 1) / sides * TAU
-		var d0 := Vector3(cos(a0), 0, sin(a0))
-		var d1 := Vector3(cos(a1), 0, sin(a1))
-		var b0 := d0 * 0.24 + Vector3(0, -0.5, 0)
-		var b1 := d1 * 0.24 + Vector3(0, -0.5, 0)
-		var t0 := d0 * 0.08 + Vector3(0, height * 0.7, 0)
-		var t1 := d1 * 0.08 + Vector3(0, height * 0.7, 0)
-		var out := (d0 + d1).normalized()
-		_tri(st, b0, b1, t0, d0, d1, d0, bark_c, bark_c, bark_c, out)
-		_tri(st, b1, t1, t0, d1, d1, d0, bark_c, bark_c, bark_c, out)
-
-	for t in tiers:
-		var f := float(t) / tiers
-		var y0 := base_y + pow(f, 0.85) * (height - base_y) * 0.86
-		var tier_h := (height - base_y) / tiers * 2.1
-		var r := lerpf(2.9, 0.55, pow(f, 0.8)) * _rng.randf_range(0.92, 1.08)
-		var apex := Vector3(_rng.randf_range(-0.05, 0.05), y0 + tier_h, _rng.randf_range(-0.05, 0.05))
-		var n_ring := pts * 2
-		var ring: Array[Vector3] = []
-		var rnorm: Array[Vector3] = []
-		var a_off := _rng.randf() * TAU
-		for i in n_ring:
-			var a := a_off + float(i) / n_ring * TAU + _rng.randf_range(-0.08, 0.08)
-			var tip := i % 2 == 0
-			var rr := r * (1.0 if tip else 0.62) * _rng.randf_range(0.88, 1.1)
-			var droop := (0.42 if tip else 0.12) * (r / 2.9) + _rng.randf_range(-0.05, 0.05)
-			var dir := Vector3(cos(a), 0, sin(a))
-			ring.append(dir * rr + Vector3(0, y0 - droop, 0))
-			rnorm.append((dir * tier_h + Vector3.UP * r * 1.2).normalized())
-		var ao_top := lerpf(0.75, 1.0, f)
-		var ao_rim := lerpf(0.55, 0.9, f)
-		var c_apex := Color(1.0, 1.0, ao_top)
-		var c_rim := Color(1.0, 1.0, ao_rim)
-		var under_c := Color(1.0, 0.0, ao_rim * 0.45)
-		var under_center := Vector3(0, y0 + tier_h * 0.28, 0)
-		for i in n_ring:
-			var p0 := ring[i]
-			var p1 := ring[(i + 1) % n_ring]
-			var n0 := rnorm[i]
-			var n1 := rnorm[(i + 1) % n_ring]
-			var out := (n0 + n1).normalized()
-			_tri(st, apex, p0, p1, Vector3.UP, n0, n1, c_apex, c_rim, c_rim, out)
-			var dn := Vector3(out.x, -0.6, out.z).normalized()
-			_tri(st, under_center, p0, p1, Vector3.DOWN, dn, dn, under_c, under_c, under_c, Vector3.DOWN)
+	_shell(st, 1.29, 6.20, 2.84, 8, 0.21, 0.77, true)
+	if not far:
+		_shell(st, 3.77, 8.32, 2.16, 8, 0.86, 0.82, true)
+	_shell(st, 5.10 if far else 5.92, LEADER_Y, 1.62, 8, 0.43, 0.87, true)
 	st.index()
 	return st.commit()

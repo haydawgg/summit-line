@@ -27,13 +27,8 @@ varying vec2 lat;
 varying float glint;
 varying vec3 glint_n;
 varying float snowy;
+varying float burnish;
 varying float shade;
-
-float hash13(vec3 p) {
-	p = fract(p * 0.1031);
-	p += dot(p, p.zyx + 31.32);
-	return fract((p.x + p.y) * p.z);
-}
 
 vec3 hash33(vec3 p) {
 	p = fract(p * vec3(0.1031, 0.1030, 0.0973));
@@ -85,17 +80,27 @@ void fragment() {
 
 	float big = texture(noise_tex, wpos.xz * 0.0035).r;
 	float med = texture(noise_tex, wpos.xz * 0.025).r;
-	float sml = texture(noise_tex, wpos.xz * 0.21).r;
+	// Evaluate derivatives before the distance/material branches. The ring
+	// never needs sub-metre grain or piste wear.
+	vec3 dpx = dFdx(wpos);
+	vec3 dpy = dFdy(wpos);
+	float sml = 0.5;
+	if (dist < 260.0) {
+		sml = textureGrad(noise_tex, wpos.xz * 0.21, dpx.xz * 0.21, dpy.xz * 0.21).r;
+	}
 
 	float ad = abs(lat.x);
 	float on_course = step(-60.0, wpos.z) * step(wpos.z, course_len + 400.0);
 	float piste = (1.0 - smoothstep(lat.y - 1.5, lat.y + 3.0, ad)) * on_course;
 
 	// ---- normal detail (world space perturbation)
-	vec3 nf = texture(normal_fine, wpos.xz * 0.35).xyz * 2.0 - 1.0;
 	vec3 nm = texture(normal_mid, wpos.xz * 0.045).xyz * 2.0 - 1.0;
 	float fine_fade = 1.0 - smoothstep(12.0, 70.0, dist);
-	vec2 pert = nm.xy * mix(0.45, 0.12, piste) + nf.xy * 0.22 * fine_fade;
+	vec2 pert = nm.xy * mix(0.45, 0.12, piste);
+	if (fine_fade > 0.0) {
+		vec2 nf = textureGrad(normal_fine, wpos.xz * 0.35, dpx.xz * 0.35, dpy.xz * 0.35).xy * 2.0 - 1.0;
+		pert += nf * mix(0.24, 0.14, piste) * fine_fade;
+	}
 
 	// The fall line runs along Z. Only steep cross-slope cuts should read
 	// as banks, not the pitch of the takeoff or the landing itself. Use
@@ -107,12 +112,29 @@ void fragment() {
 	// The tiller leaves a compacted overlap on one side of each pass and
 	// pushes a low ridge of loose snow up the other. Keep this relief in
 	// course space so it bends with the run, even across mesh LODs.
-	float across = lat.x + (med - 0.5) * 0.18;
+	// Tiller passes follow the course, but do not form rigid runway stripes.
+	// This broad bend is common to the swath, its lip, and its corduroy.
+	float bend = 0.78 * sin(wpos.z * 0.031) + 0.31 * sin(wpos.z * 0.081 + lat.x * 0.11);
+	float across = lat.x + bend + (med - 0.5) * 0.21;
 	float footprint = fwidth(across); // metres per pixel, before wrapping
 	float seam = 0.0;
 	float overlap = 0.0;
 	float ridge = 0.0;
 	float trough = 0.0;
+	// A groomer brushes alternate passes in opposite directions. The
+	// change reads across an entire 4.4 m swath after fine grooves vanish.
+	burnish = 0.0;
+	if (groomed > 0.0 && dist < 140.0) {
+		float pass_angle = (across / 4.4 + 0.27) * PI;
+		// Looking back uphill reverses the brushed highlight. From
+		// directly above it nearly vanishes instead of painting stripes.
+		float lay = smoothstep(-0.35, 0.35, cos(pass_angle)) * 2.0 - 1.0;
+		float downrun_view = (wpos.z - CAMERA_POSITION_WORLD.z) / max(dist, 0.01);
+		float nap = 0.5 + 0.5 * lay * downrun_view;
+		float fade = 1.0 - smoothstep(48.0, 140.0, dist);
+		burnish = groomed * fade * (1.0 - smoothstep(0.6, 2.0, footprint))
+				* (0.22 + 0.78 * nap) * (0.50 + 0.50 * big);
+	}
 	if (groomed > 0.0 && dist < 115.0 && footprint < 0.58) {
 		float pass_x = (fract(across / 4.4 + 0.27) - 0.5) * 4.4;
 		seam = (1.0 - smoothstep(0.0, 0.13, abs(pass_x)))
@@ -127,7 +149,8 @@ void fragment() {
 
 		// Forty comb teeth per 4.4 m pass. Average out the grooves before
 		// their spacing falls below two pixels. The wider seam lasts longer.
-		float pressure = groomed * fine_fade * (0.65 + 0.65 * sml) * (1.0 - 0.52 * overlap);
+		float pressure = groomed * fine_fade * (0.65 + 0.65 * sml)
+				* (1.0 - 0.52 * overlap) * (1.0 - 0.30 * burnish);
 		float comb = pressure * (1.0 - smoothstep(0.014, 0.045, footprint));
 		trough = 0.5 * pressure;
 		if (comb > 0.0) {
@@ -136,6 +159,29 @@ void fragment() {
 			trough -= 0.5 * cos(phase) * comb;
 		}
 	}
+
+	// Outside the tiller's reach the wind lays elongated slabs obliquely
+	// across the fall line. Read a seeded normal in wind space and rotate
+	// its crosswind slope back into world space. Mips suppress distant
+	// detail; the broad material remains quiet beyond the piste shoulders.
+	float wind = (1.0 - groomed) * (1.0 - smoothstep(45.0, 130.0, dist));
+	float wind_cut = 0.0;
+	if (wind > 0.0) {
+		vec2 crosswind = vec2(0.64, 0.77);
+		vec2 downwind = vec2(-crosswind.y, crosswind.x);
+		mat2 wind_basis = mat2(crosswind * 0.13, downwind * 0.016);
+		vec2 uv = wpos.xz * wind_basis;
+		vec2 wind_n = textureGrad(normal_mid, uv, dpx.xz * wind_basis, dpy.xz * wind_basis).xy * 2.0 - 1.0;
+		wind_cut = wind_n.x * wind * (0.50 + 0.50 * med);
+		pert += crosswind * wind_cut * 0.57 + downwind * (wind_n.y * wind * 0.055);
+	}
+
+	// A soft windrow of kicked-up snow runs just outside the last pass.
+	// Shape only its normals, never player height or the painted boundary.
+	float border = ad - lat.y - 0.55 + (med - 0.5) * 0.85;
+	float windrow = on_course * (1.0 - smoothstep(0.05, 1.10, abs(border)))
+			* (1.0 - smoothstep(35.0, 105.0, dist));
+	pert.x += sign(lat.x) * clamp(border * 2.2, -1.0, 1.0) * windrow * 0.17;
 
 	// ---- mountain faces
 	// Gentle ground (normal.y above 0.92) can never expose rock or scour,
@@ -146,8 +192,6 @@ void fragment() {
 	float gully = 0.5;
 	float ledge = 1.0;
 	vec3 rock_c = rock_color;
-	vec3 dpx = dFdx(wpos);
-	vec3 dpy = dFdy(wpos);
 	if (gn.y < 0.92 && piste < 0.999 && rock_amount > 0.0) {
 		// Triplanar weights. The side projections are stretched vertically,
 		// so their noise runs down the fall line like couloirs and rock ribs.
@@ -196,6 +240,10 @@ void fragment() {
 	snow_c *= vec3(1.0) - vec3(0.38, 0.19, 0.032) * ice;
 	snow_c *= vec3(1.0) - vec3(0.21, 0.145, 0.068) * (trough + seam + 0.78 * overlap);
 	snow_c += vec3(0.074, 0.062, 0.042) * ridge;
+	// The polished tiller face is dense and cool, its soft side picks up
+	// diffuse light. Keep the blue course-edge dye the strongest cue.
+	snow_c *= vec3(1.0) - vec3(0.145, 0.096, 0.040) * burnish;
+	snow_c *= vec3(1.0) - vec3(0.14, 0.080, 0.036) * max(-wind_cut, 0.0);
 	// Dense blue snow on cut faces separates the groomed line from its shoulders.
 	snow_c *= mix(vec3(1.0), vec3(0.48, 0.71, 0.94), bank);
 	// Wind-polished drifts in the shade stay cooler than the open powder.
@@ -216,7 +264,7 @@ void fragment() {
 	alb = mix(alb, dye_color, dye * 0.75);
 
 	ALBEDO = alb;
-	ROUGHNESS = mix(mix(0.62, 0.72, piste), 0.92, rock);
+	ROUGHNESS = mix(mix(0.80, 0.71, piste) - 0.17 * burnish, 0.92, rock);
 	SPECULAR = mix(0.4, 0.25, rock);
 	// Gullies and the undersides of ledges see less sky.
 	AO = mix(1.0, mix(0.55, 1.0, smoothstep(0.25, 0.65, gully)) * mix(0.8, 1.0, ledge), rock);
@@ -225,21 +273,25 @@ void fragment() {
 	snowy = 1.0 - rock;
 	shade = dist > 250.0 ? cloud_shade(wpos, dist, dpx, dpy) : 1.0;
 
-	// ---- glitter: sparse randomly oriented ice facets
-	// The larger footprint axis matters at the low angles of a chase camera.
-	float facet_px = max(length(dpx), length(dpy)) * 24.0;
-	float sp_fade = (1.0 - smoothstep(5.0, 40.0, dist)) * sparkle * (1.0 - rock) * (1.0 - dye);
+	// Sparse crystals are pinned in the surface plane, not sliced through
+	// 3-D cells as the slope pitches. A soft footprint fades each
+	// spot before it aliases; the broader snow sheen remains underneath.
+	float facet_px = max(length(dpx.xz), length(dpy.xz)) * 18.0;
+	float sp_fade = (1.0 - smoothstep(5.0, 30.0, dist)) * sparkle
+			* (1.0 - rock) * (1.0 - dye) * (1.0 - 0.50 * burnish);
 	glint = 0.0;
 	glint_n = NORMAL;
-	if (facet_px < 1.0 && sp_fade > 0.0) {
-		vec3 cp = wpos * 24.0;
-		vec3 cell = floor(cp);
-		float h = hash13(cell);
-		vec3 f = fract(cp) - 0.5;
-		float rpx = clamp(facet_px * 0.7, 0.2, 0.5);
-		float dotm = 1.0 - smoothstep(rpx * 0.5, rpx, length(f.xz));
-		glint = step(0.90, h) * dotm * sp_fade * (1.0 - smoothstep(0.45, 1.0, facet_px));
-		vec3 facet = normalize(hash33(cell + 17.0) * 2.0 - 1.0 + vec3(0.0, 0.6, 0.0));
+	if (facet_px < 0.85 && sp_fade > 0.0) {
+		vec2 cp = wpos.xz * 18.0;
+		vec3 cell = vec3(floor(cp), 9.0);
+		vec3 seed = hash33(cell);
+		float radius = 0.10 + 0.12 * seed.x;
+		float aa = clamp(0.45 * facet_px, 0.035, 0.23);
+		vec2 local = fract(cp) - (0.34 + seed.yz * 0.32);
+		float spot = 1.0 - smoothstep(max(0.0, radius - aa), radius + aa, length(local));
+		glint = step(0.88, seed.x) * spot * sp_fade * (1.0 - smoothstep(0.22, 0.85, facet_px));
+		vec2 tilt = (seed.yz - 0.5) * 1.6;
+		vec3 facet = normalize(n + vec3(tilt.x, 0.0, tilt.y));
 		glint_n = (VIEW_MATRIX * vec4(facet, 0.0)).xyz;
 	}
 }
@@ -255,7 +307,7 @@ void light() {
 	vec3 H = normalize(LIGHT + VIEW);
 	float nh = max(dot(NORMAL, H), 0.0);
 	float lit = clamp(ndl * 4.0, 0.0, 1.0) * ATTENUATION * shade;
-	float spec = pow(nh, 28.0) * 0.05 * lit * snowy;
+	float spec = pow(nh, 28.0) * (0.05 + 0.10 * burnish) * lit * snowy;
 	float fres = pow(1.0 - max(dot(NORMAL, VIEW), 0.0), 5.0);
 	spec += fres * 0.12 * lit * snowy;
 	// Looking toward the sun, sunlit snow glows (forward scattering).
@@ -263,7 +315,9 @@ void light() {
 	spec += fwd * 0.18 * lit * snowy;
 	if (glint > 0.0) {
 		float gh = max(dot(normalize(glint_n), H), 0.0);
-		spec += pow(gh, 80.0) * glint * 60.0 * lit;
+		// A crystal catches the sun, but should not turn solid white and
+		// flash on alternate frames when the skier moves.
+		spec += pow(gh, 44.0) * glint * 2.8 * lit;
 	}
 	SPECULAR_LIGHT += spec * LIGHT_COLOR / PI;
 }

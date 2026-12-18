@@ -200,8 +200,6 @@ var _rig_ready := false
 var _rig_skeleton: Skeleton3D
 var _rig_meshes: Array[MeshInstance3D] = []
 var _rig_rest := {}
-const BIB_OFFSET := 0.146
-var bib_anchor: Node3D
 const _RIG_HIDE := ["torso", "pelvis", "shin_l", "shin_r", "thigh_l", "thigh_r"]
 const RIG_BONES := [
 	["pelvis", -1], ["spine_01", 0], ["spine_02", 1], ["chest", 2],
@@ -3155,14 +3153,6 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 	var flex := clampf((pitch - 0.35) / 0.90, 0.0, 1.0)
 	var bow := -0.032 * flex * (1.0 - 0.25 * grip) - 0.006 * grip + 0.012 * ext \
 		+ 0.008 * cheer + 0.006 * air * (1.0 - grip)
-	# Only the skinned jacket bows out behind the straight torso frame.
-	# Follow that curve with the rear bib while keeping the front one fixed.
-	var bib_frame := torso_frame
-	if rig_mode == "skeletal" and bow < 0.0:
-		var half_lift := -bow * 0.5
-		bib_frame.origin -= torso_basis.z * half_lift
-		bib_frame.basis.z *= 1.0 + half_lift / BIB_OFFSET
-	bib_anchor.transform = bib_frame
 	var sp_ctrl := (hip + chest) * 0.5 + torso_basis.z * (bow * 2.0)
 	var sp1_pos := hip.lerp(sp_ctrl, 1.0 / 3.0).lerp(sp_ctrl.lerp(chest, 1.0 / 3.0), 1.0 / 3.0)
 	var sp2_pos := hip.lerp(sp_ctrl, 2.0 / 3.0).lerp(sp_ctrl.lerp(chest, 2.0 / 3.0), 2.0 / 3.0)
@@ -3224,7 +3214,6 @@ func _visual_ragdoll(alpha: float) -> void:
 	var torso_xf := Transform3D(Basis(torso_b.x * 1.25, torso_b.y, torso_b.z * 0.85),
 		(p[R_PELVIS] + up * 0.04 + p[R_CHEST]) * 0.5)
 	m.torso.transform = torso_xf
-	bib_anchor.transform = torso_xf
 	_seg(m.pelvis, p[R_HIP_R], p[R_HIP_L], up)
 	_seg(m.thigh_l, p[R_KNEE_L], p[R_HIP_L], side)
 	_seg(m.thigh_r, p[R_KNEE_R], p[R_HIP_R], side)
@@ -3383,7 +3372,7 @@ func _tri(verts: PackedVector3Array, a: int, b: int, c: int, ref: Vector3) -> Pa
 ## Closed lofted mesh from rings [y, rx, rz] ordered bottom to top. A zero
 ## radius makes a shared pole vertex. Cross-sections are superellipses of the
 ## given power (2 = ellipse, higher = flatter faces / boxier garment).
-func _loft_mesh(rings: Array, sides := 16, power := 2.0) -> ArrayMesh:
+func _loft_mesh(rings: Array, sides := 16, power := 2.0, race_shell := false) -> ArrayMesh:
 	var verts := PackedVector3Array()
 	var ring_start := PackedInt32Array()
 	var ring_count := PackedInt32Array()
@@ -3456,6 +3445,8 @@ func _loft_mesh(rings: Array, sides := 16, power := 2.0) -> ArrayMesh:
 	arrays[Mesh.ARRAY_VERTEX] = verts
 	arrays[Mesh.ARRAY_NORMAL] = normals
 	arrays[Mesh.ARRAY_INDEX] = draw_faces
+	if race_shell:
+		RiderGear.add_shell_uvs(arrays, 0.0)
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	return mesh
@@ -3482,7 +3473,7 @@ func _limb_mesh(r0: float, r1: float, length: float, sides := 14, cap := 4) -> A
 
 ## Lofted technical jacket profile [offset along spine, rx, rz]: flared hem,
 ## tapered waist, broad shoulders and a raised collar, slightly flattened
-## front/back so the bib sits flush.
+## front/back so the printed number stays legible in chase view.
 const JACKET_RINGS := [
 	[-0.392, 0.0, 0.0],
 	[-0.385, 0.178, 0.124],
@@ -3500,7 +3491,7 @@ const JACKET_RINGS := [
 
 
 func _jacket_mesh() -> ArrayMesh:
-	return _loft_mesh(JACKET_RINGS, 22, 2.6)
+	return _loft_mesh(JACKET_RINGS, 22, 2.6, true)
 
 
 # ================================================================== rig ==
@@ -3672,7 +3663,7 @@ func _skinned_loft(rings: Array, sides: int) -> Dictionary:
 	return {"verts": verts, "normals": normals, "indices": draw_faces, "bones": bones, "weights": weights}
 
 
-func _skinned_array_mesh(data: Dictionary) -> ArrayMesh:
+func _skinned_array_mesh(data: Dictionary, race_shell := false) -> ArrayMesh:
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = data.verts
@@ -3680,6 +3671,8 @@ func _skinned_array_mesh(data: Dictionary) -> ArrayMesh:
 	arrays[Mesh.ARRAY_INDEX] = data.indices
 	arrays[Mesh.ARRAY_BONES] = data.bones
 	arrays[Mesh.ARRAY_WEIGHTS] = data.weights
+	if race_shell:
+		RiderGear.add_shell_uvs(arrays, RIG_PELVIS_Y + 0.27)
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	return mesh
@@ -3757,7 +3750,7 @@ func _build_rig(jacket_mat: Material, pants_mat: Material) -> void:
 	for i in RIG_BONES.size():
 		var name: String = RIG_BONES[i][0]
 		skin.add_bind(i, (_rig_rest[name] as Transform3D).affine_inverse())
-	_rig_make_instance(_skinned_array_mesh(_rig_jacket_data()), skin, jacket_mat)
+	_rig_make_instance(_skinned_array_mesh(_rig_jacket_data(), true), skin, jacket_mat)
 	_rig_make_instance(_skinned_array_mesh(_rig_leg_data(1.0, 12, 13)), skin, pants_mat)
 	_rig_make_instance(_skinned_array_mesh(_rig_leg_data(-1.0, 14, 15)), skin, pants_mat)
 
@@ -3781,6 +3774,7 @@ func _apply_rig_pose() -> void:
 
 
 const RiderGear = preload("res://scripts/rider_gear.gd")
+const RaceShell = preload("res://art/rider/summit_27.gd")
 
 
 func _build_model() -> void:
@@ -3788,13 +3782,12 @@ func _build_model() -> void:
 	add_child(pivot)
 	body = Node3D.new()
 	pivot.add_child(body)
-	bib_anchor = Node3D.new()
-	body.add_child(bib_anchor)
 
-	var jacket := _mat(Color(0.86, 0.13, 0.05), 0.55)
+	var sleeve_mat := _mat(Color(0.86, 0.13, 0.05), 0.55)
 	var jacket_dark := _mat(Color(0.12, 0.13, 0.17), 0.6)
 	var pants := _mat(Color(0.05, 0.06, 0.09), 0.7)
-	var helmet := _mat(Color(0.93, 0.94, 0.96), 0.25, 0.0, 0.8)
+	var helmet := _mat(Color.WHITE, 0.32, 0.0, 0.4)
+	helmet.vertex_color_use_as_albedo = true
 	var goggle := _mat(Color.WHITE, 0.14, 0.2, 0.95)
 	goggle.vertex_color_use_as_albedo = true
 	var glove := _mat(Color(0.04, 0.04, 0.05), 0.8)
@@ -3802,16 +3795,18 @@ func _build_model() -> void:
 	hard_shell.vertex_color_use_as_albedo = true
 	var fabric := _mat(Color.WHITE, 0.65)
 	fabric.vertex_color_use_as_albedo = true
-	var bib_m := _mat(Color(0.97, 0.97, 0.97), 0.7)
+	var jacket := RaceShell.material()
 	var skin := _mat(Color(0.85, 0.62, 0.5), 0.6)
 	var ski_black := _mat(Color(0.05, 0.05, 0.06), 0.4)
-	var pole_m := _mat(Color(0.75, 0.77, 0.8), 0.25, 1.0)
+	var pole_m := _mat(Color.WHITE, 0.45, 0.12)
+	pole_m.vertex_color_use_as_albedo = true
 
 	# Build each mesh once. The boot must still be able to leave the ski.
 	var gear := RiderGear.new()
 	var ski_mesh := gear.ski()
 	var boot_mesh := gear.boot()
 	var band := gear.armband()
+	var pole_mesh := gear.pole(POLE_LEN)
 	for side in ["l", "r"]:
 		var ski := Node3D.new()
 		body.add_child(ski)
@@ -3827,7 +3822,7 @@ func _build_model() -> void:
 			boot_r = bootn
 		_part("shin_" + side, _limb_mesh(0.060, 0.076, SHIN), pants, body)
 		_part("thigh_" + side, _limb_mesh(0.076, 0.094, THIGH), pants, body)
-		var sleeve := _part("uarm_" + side, _limb_mesh(0.066, 0.055, UPPER_ARM), jacket, body)
+		var sleeve := _part("uarm_" + side, _limb_mesh(0.066, 0.055, UPPER_ARM), sleeve_mat, body)
 		_part("band_" + side, band, fabric, sleeve)
 		# Clear the red sleeve cap through the full bend of the elbow.
 		_part("farm_" + side, _limb_mesh(0.060, 0.045, FOREARM), jacket_dark, body)
@@ -3835,16 +3830,13 @@ func _build_model() -> void:
 		hs.radius = 0.055
 		hs.height = 0.11
 		_part("hand_" + side, hs, glove, body)
-		var pole := CylinderMesh.new()
-		pole.top_radius = 0.009
-		pole.bottom_radius = 0.009
-		pole.height = POLE_LEN
-		pole.radial_segments = 8
-		_part("pole_" + side, pole, pole_m, body)
+		_part("pole_" + side, pole_mesh, pole_m, body)
 		var basket := CylinderMesh.new()
 		basket.top_radius = 0.045
 		basket.bottom_radius = 0.045
 		basket.height = 0.012
+		basket.radial_segments = 12
+		basket.rings = 0
 		_part("basket_" + side, basket, ski_black, body)
 
 	_part("torso", _jacket_mesh(), jacket, body)
@@ -3852,41 +3844,19 @@ func _build_model() -> void:
 	var head := SphereMesh.new()
 	head.radius = 0.1
 	head.height = 0.2
+	head.radial_segments = 24
+	head.rings = 12
 	_part("head", head, skin, body)
-	var hm := SphereMesh.new()
-	hm.radius = 0.128
-	hm.height = 0.24
 	# Both curved pieces share the helmet centre; the strap used to clip into its back.
-	var shell := _part("helmet", hm, helmet, body)
+	var shell := _part("helmet", gear.helmet(), helmet, body)
 	_part("goggles", gear.visor(), goggle, shell)
 	var strap := CylinderMesh.new()
 	strap.top_radius = 0.131
 	strap.bottom_radius = 0.131
 	strap.height = 0.035
+	strap.radial_segments = 32
+	strap.rings = 0
 	_part("strap", strap, _mat(Color(0.08, 0.08, 0.1), 0.6), shell)
-	var bib := BoxMesh.new()
-	bib.size = Vector3(0.24, 0.27, 0.012)
-	for zf: float in [1.0, -1.0]:
-		var bmi := MeshInstance3D.new()
-		bmi.mesh = bib
-		bmi.material_override = bib_m
-		bmi.position = Vector3(0, 0.015, BIB_OFFSET * zf)
-		bib_anchor.add_child(bmi)
-		var num := Label3D.new()
-		num.text = "27"
-		num.font_size = 64
-		num.pixel_size = 0.0022
-		num.modulate = Color(0.05, 0.05, 0.08)
-		num.outline_size = 0
-		num.double_sided = false
-		var nf := SystemFont.new()
-		nf.font_names = PackedStringArray(["Segoe UI Black", "Arial Black", "Arial"])
-		nf.font_weight = 900
-		num.font = nf
-		if zf < 0.0:
-			num.rotation = Vector3(0, PI, 0)
-		bmi.add_child(num)
-		num.position = Vector3(0, 0.0, 0.008 * zf)
 
 	for key in m:
 		(m[key] as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON

@@ -689,7 +689,8 @@ static func skin_and_mode_checks(s: Skier) -> Dictionary:
 			visible_ok = false
 	s.set_rig_mode(before)
 	errs["rig_toggle"] = 0.0 if visible_ok else 1.0
-	errs["bib_children"] = float(abs(s.bib_anchor.get_child_count() - 2))
+	# The number now lives on the cloth, not on rigid labels outside the rig.
+	errs["shell_on_both_rigs"] = 0.0 if s.m.torso.material_override == s._rig_meshes[0].material_override else 1.0
 	out["errors"] = errs
 	return out
 
