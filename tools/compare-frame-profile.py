@@ -34,6 +34,10 @@ def arguments():
     p.add_argument("--expect-adapter", help="reject a run whose actual Vulkan adapter name lacks this text")
     p.add_argument("--modes", nargs="+", choices=("park", "race"), default=["park", "race"])
     p.add_argument("--no-capture", action="store_true", help="skip the post-measurement final frame PNG")
+    p.add_argument("--allow-preset-difference", action="append", default=[],
+                   choices=("msaa", "screen_aa", "ssao", "glow", "mist", "sun_angle", "sun_shadow_mode",
+                            "sun_shadow_m", "sun_split_1"),
+                   help="allow just this effective control to differ across SOURCE revisions; no override is applied")
     for side in ("baseline", "candidate"):
         p.add_argument(f"--{side}-quality", type=int, choices=range(3), default=2,
                        help="real F3 preset: 0 Low / 1 Medium / 2 High (default)")
@@ -90,7 +94,7 @@ def main():
     revisions = {name: subprocess.check_output(["git", "-C", str(tree), "rev-parse", "HEAD"],
                                                 text=True).strip() for name, tree in trees.items()}
     summary = {"commits": revisions, "resolution": args.resolution, "sim_hz": args.sim_hz,
-               "settings": settings, "warmup": args.warmup, "frames": args.frames, "pairs": args.pairs, "modes": {}}
+               "settings": settings, "allowed_source_differences": args.allow_preset_difference, "warmup": args.warmup, "frames": args.frames, "pairs": args.pairs, "modes": {}}
     # Avoid a player's real settings, records or ghosts contaminating either half. On Linux
     # XDG_DATA_HOME is the standard Godot user-data location. Keep the functioning display
     # socket and driver/shader caches; the benchmark must use the same device/adapter.
@@ -161,7 +165,7 @@ def main():
                 # The atlas is a write-only RenderingServer setting; the requested override
                 # is saved in "treatment", not misrepresented as a hardware readback.
                 if settings["baseline"] == settings["candidate"]:
-                    same += applied
+                    same += tuple(k for k in applied if k not in args.allow_preset_difference)
                 elif settings["baseline"]["quality"] == settings["candidate"]["quality"]:
                     allowed = {"treatment"}
                     for config in settings.values():
@@ -180,7 +184,7 @@ def main():
                             allowed.add("glow")
                         if treatment == "no-mist":
                             allowed.add("mist")
-                    same += tuple(k for k in applied if k not in allowed)
+                    same += tuple(k for k in applied if k not in allowed and k not in args.allow_preset_difference)
                 if any(a[k] != b[k] for k in same):
                     fields = ", ".join(k for k in same if a[k] != b[k])
                     raise SystemExit(f"Unmatched workload/settings ({fields}) in {mode} pair {pair + 1}")

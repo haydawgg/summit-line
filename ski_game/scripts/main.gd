@@ -2301,7 +2301,7 @@ func _take_shot() -> void:
 	_taking_shot = false
 
 
-## Rendering cost presets (F3). HIGH matches project.godot.
+## Rendering cost presets (F3). High retains the full four-cascade sun.
 func _apply_quality() -> void:
 	var vp := get_viewport()
 	vp.msaa_3d = Viewport.MSAA_2X if quality == 2 else Viewport.MSAA_DISABLED
@@ -2313,9 +2313,13 @@ func _apply_quality() -> void:
 	RenderingServer.directional_soft_shadow_filter_set_quality(
 			[RenderingServer.SHADOW_QUALITY_SOFT_VERY_LOW, RenderingServer.SHADOW_QUALITY_SOFT_LOW,
 			RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM][quality])
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if quality == 0 \
-			else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	sun.directional_shadow_max_distance = [200.0, 300.0, 360.0][quality]
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if quality == 2 \
+			else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	# On Medium two maps cover the course more cheaply; keep the near 36 m
+	# in the first one so the skier, rails and gate poles retain contact shadows.
+	# Assign every tier explicitly so F3 restores the original Low/High layouts.
+	sun.directional_shadow_split_1 = 0.15 if quality == 1 else 0.03
+	sun.directional_shadow_max_distance = [200.0, 240.0, 360.0][quality]
 
 
 # ----------------------------------------------------------------- save --

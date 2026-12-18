@@ -1,28 +1,27 @@
-name: Rendered graphics settings study
-# Opt in on this isolated benchmark branch; never run the study for ordinary pushes.
+name: Medium settings replay and exact patch check
 on:
-  workflow_dispatch:
   push:
     branches: ["perf/graphics-settings-study"]
 permissions:
   contents: read
 jobs:
-  compare:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[profile-settings]')
+  verify:
+    if: contains(github.event.head_commit.message, '[capture-medium]')
     runs-on: ubuntu-latest
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {case: medium-no-ssao, before: 1, after: 1, treatment: no-ssao}
-          - {case: medium-low-ssao, before: 1, after: 1, treatment: low-ssao}
-          - {case: medium-no-glow, before: 1, after: 1, treatment: no-glow}
-          - {case: medium-no-mist, before: 1, after: 1, treatment: no-mist}
-          - {case: medium-near-no-ssao, before: 1, after: 1, treatment: near-no-ssao}
+        mode: [park, race]
     steps:
       - uses: actions/checkout@v4
         with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: baseline
+          ref: cf3ca27b9c49e172885aa6dcce0d3cc6ee59aba2
           persist-credentials: false
       - uses: actions/cache@v4
         id: gd
@@ -34,27 +33,37 @@ jobs:
         run: |
           mkdir -p ~/godot && cd ~/godot
           curl -fsSL -o godot.zip https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip
-          unzip -qo godot.zip
-          mv Godot_v4.8-stable_linux.x86_64 godot && chmod +x godot
-      - name: Prepare software Vulkan
+          unzip -qo godot.zip && mv Godot_v4.8-stable_linux.x86_64 godot && chmod +x godot
+      - name: Install capture dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends xvfb xauth mesa-vulkan-drivers
-      - name: Measure matched park and race runs
+          sudo apt-get install -y --no-install-recommends xvfb xauth mesa-vulkan-drivers ffmpeg
+      - name: Matched five-second Medium replay
         env:
-          BEFORE: ${{ matrix.before }}
-          AFTER: ${{ matrix.after }}
-          TREATMENT: ${{ matrix.treatment }}
+          MODE: ${{ matrix.mode }}
+          SUMMIT_CAPTURE_QUALITY: '1'
         run: |
           export GODOT_BIN="$HOME/godot/godot"
-          xvfb-run -a -s "-screen 0 1024x768x24" python3 tools/compare-frame-profile.py . . \
-            --output results --resolution 960x540 --warmup 18 --frames 42 --sim-hz 24 --pairs 2 \
-            --baseline-quality "$BEFORE" --candidate-quality "$AFTER" --candidate-treatment "$TREATMENT"
-          cat results/summary.json
+          xvfb-run -a -s "-screen 0 1024x768x24" bash candidate/tools/graphics-review/capture.sh \
+            baseline candidate "out/$MODE" "$MODE"
+          ffmpeg -nostdin -loglevel error -i "out/$MODE/before.mp4" -i "out/$MODE/after.mp4" \
+            -filter_complex "[0:v][1:v]hstack=inputs=2,scale=1280:-2" -an -c:v libx264 -crf 19 \
+            -pix_fmt yuv420p -movflags +faststart "out/$MODE/side-by-side.mp4"
+      - name: Native before/after with no diagnostic overrides
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          export GODOT_BIN="$HOME/godot/godot"
+          xvfb-run -a -s "-screen 0 1024x768x24" python3 candidate/tools/compare-frame-profile.py \
+            baseline candidate --output "out/$MODE/timings" --resolution 960x540 \
+            --modes "$MODE" --pairs 2 --warmup 18 --frames 42 --sim-hz 24 --no-capture \
+            --baseline-quality 1 --candidate-quality 1 --allow-preset-difference sun_shadow_mode \
+            --allow-preset-difference sun_shadow_m --allow-preset-difference sun_split_1
+          cat "out/$MODE/timings/summary.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: settings-${{ matrix.case }}
-          path: results/
+          name: native-medium-${{ matrix.mode }}
+          path: out/
           if-no-files-found: error
           retention-days: 14
