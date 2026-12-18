@@ -21,6 +21,12 @@ A physics-driven alpine ski game made in **Godot 4.8**: a giant-slalom race and 
 - **Synthesized audio.** A quiet generated ambient music loop with its own volume, centered wind, clean-edge hiss, directional skid and spray, rail ring and box thrum, an air swish that pulses with your spins, impacts, and UI sounds. Impacts and gear sounds come in several takes so repeats never sound identical, a short outdoor reverb gives them space, heavy hits briefly dip the wind, pausing fades the mountain down instead of cutting it, and a limiter keeps a big crash from clipping.
 - **Find your line.** Advance park signs identify deck sizes and rail approaches; markings frame takeoffs, entries, and landings. The chase camera looks ahead to the terrain. Optional hints teach timing without steering or jumping for you.
 
+## Park Jam: one line, three attempts
+
+From the **Park title**, press **K / D-pad Down**. Drop straight into the real middle-Park line: **M kicker → long box (skier's left) or down rail (right) → L kicker**. Normal ski controls, terrain and trick values apply. Land a trick to bank that feature once; ride past it for zero. An **R / Y** during the run, a bail, or the 35-second limit ends that attempt with whatever already counted.
+
+Each scorecard compares its three contributions with the previous best **whole line**, never a theoretical sum of the best individual features. After three attempts the best single total wins. Press **R / Y** for the next run or a fresh series, **F6 / L3** to watch the finished attempt, **F5** to save it, or **Backspace / Back** for the title. This jam has its own personal best; it never changes normal Park scores, challenges, markers, or the full-run replay slot. Watching a replay awards nothing. [Watch the line and compare both scorecards](docs/park-jam/README.md).
+
 ## Running it
 
 1. Download **Godot 4.8** (standard build — the project targets 4.8 exactly; the launchers and test runner warn on any other version) from <https://godotengine.org/download>.

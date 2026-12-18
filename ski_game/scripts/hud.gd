@@ -1028,7 +1028,7 @@ func show_title(on: bool, park: bool) -> void:
 	title_hint.text = "SPACE / A   DROP IN       TAB / LB / RB   CHANGE MODE       ESC / BACK   MENU"
 	var tips: Array
 	if park:
-		title_hint.text = "SPACE / A   DROP IN     R / Y   FIRST LINE     J / X   JUMPS     TAB / LB / RB   MODE"
+		title_hint.text = "SPACE / A   DROP IN     R / Y   FIRST LINE     J / X   JUMPS\nK / D-PAD ↓   PARK JAM     TAB / LB / RB   MODE"
 		mode_desc.text = "Link tricks on S–XL jumps and rails. Bail and you lose the combo."
 		tips = ["CARVE", "A / D or left stick to steer your skis.",
 				"POP", "Hold Space / LT. Release at the lip of the jump.",

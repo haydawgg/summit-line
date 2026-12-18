@@ -1,0 +1,46 @@
+name: Park Jam gameplay capture
+# Opt-in native gameplay evidence, not a job on every main or PR push.
+on:
+  push:
+    branches: ["gameplay/park-jam"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[jam-capture]') || contains(github.event.head_commit.message, '[jam-stills]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        id: engine
+        with:
+          path: ~/godot
+          key: godot-4.8-linux
+      - name: Install Godot 4.8
+        if: steps.engine.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/godot && cd ~/godot
+          curl -fsSL -o godot.zip https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip
+          unzip -q godot.zip
+          mv Godot_v4.8-stable_linux.x86_64 godot && chmod +x godot
+      - name: Install software display and encoder
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth mesa-vulkan-drivers ffmpeg
+      - name: Ride the real line and encode its scorecard
+        env:
+          SUMMIT_JAM_STILLS: ${{ contains(github.event.head_commit.message, '[jam-stills]') && '1' || '0' }}
+        run: |
+          export GODOT_BIN="$HOME/godot/godot"
+          xvfb-run -a -s "-screen 0 1024x768x24" bash tools/park-jam-review/capture.sh jam-evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: park-jam-native-gameplay
+          path: jam-evidence
+          if-no-files-found: error
+          retention-days: 14
