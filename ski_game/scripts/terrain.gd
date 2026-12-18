@@ -410,6 +410,7 @@ func _layout_park() -> void:
 	_add_rail("rail", 168.0, 10.0, 11.0, 0.8, 0.8, "flat rail")
 	_add_kicker(250.0, 0.0, "M")
 	_add_rail("rail", 335.0, 12.0, -10.0, 1.1, 0.55, "down rail")
+	var long_box := rails.size()
 	_add_rail("box", 333.0, 14.0, 11.0, 0.5, 0.5, "long box")
 	_add_kicker(430.0, 0.0, "L")
 	_add_kink(525.0, 6.0, 9.0, 0.0)
@@ -424,6 +425,23 @@ func _layout_park() -> void:
 	_add_kicker(1205.0, -11.0, "M")
 	_add_rail("rail", 1200.0, 11.0, 11.0, 0.9, 0.9, "flat rail")
 	_add_kicker(1310.0, 0.0, "XL")
+	_add_transfer_rail(long_box)
+
+
+## One optional rail staggered downhill/right of the long box. Append it
+## without an on-ramp so the old snowfield and feature indices are unchanged.
+func _add_transfer_rail(box: int) -> void:
+	var r := rails[box]
+	var start: Vector3 = r.a
+	var end: Vector3 = r.b
+	var axis := Vector3(end.x - start.x, 0.0, end.z - start.z).normalized()
+	var a := end + axis * 1.5 + axis.cross(Vector3.UP) * 2.2
+	var b := a + axis * 8.5
+	a.y = raw_height(a.x, a.z) + 0.64
+	b.y = raw_height(b.x, b.z) + 0.52
+	r["transfer_to"] = rails.size()
+	rails.append({"a": a, "b": b, "half_w": 0.045, "kind": "rail",
+		"name": "transfer rail", "transfer_from": box})
 
 
 func normal(x: float, z: float) -> Vector3:

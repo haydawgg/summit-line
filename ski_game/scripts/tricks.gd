@@ -54,6 +54,8 @@ static func describe(info: Dictionary) -> Dictionary:
 		var su := int(r.switchups)
 		if su > 0:
 			rn += " + %d switch-up%s" % [su, "s" if su > 1 else ""]
+		if r.get("transferred", false):
+			rn += " + rail transfer"
 		var rail_clean: bool = bool(r.get("clean_entry",
 			float(r.get("entry_deg", 0.0)) <= RAIL_CLEAN_ENTRY))
 		if not rail_clean:

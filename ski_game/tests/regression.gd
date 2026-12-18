@@ -600,19 +600,28 @@ func _test_landings(s: Skier) -> void:
 	var vt := s.vel - n * s.vel.dot(n)
 	var rest_yaw := rad_to_deg(ski_dir.angle_to(vt))
 	_check(rest_yaw < 10.0, "Sideways landing did not catch an edge (%.1f deg left)" % rest_yaw)
-	# Control is taken away briefly, then returns.
+	# Only a light edge is available at touchdown. Carving recovers
+	# smoothly while trick setup and pumping are still locked out.
 	s.in_lx = 1.0
+	s.in_ly = 1.0
+	s.in_rx = 1.0
+	s.in_ry = 1.0
+	s.in_tuck = 1.0
 	s.in_pop = 1.0
 	s.step(DT)
-	_check(s._lx == 0.0 and s._pop_hold == 0.0, "Staggered rider kept control")
+	_check(s._lx > 0.0 and s._lx < 0.35 and s._pop_hold == 0.0, "Touchdown needs only a light edge")
+	var previous := s._lx
 	for i in 240:
 		s.step(DT)
 		if s._stagger <= 0.0:
 			break
-		_check(s._lx == 0.0, "Stagger released early")
-	_check(s._lx > 0.5, "Control did not return after the stagger")
-	s.in_lx = 0.0
-	s.in_pop = 0.0
+		_check(s._lx >= previous and s._lx < 1.0, "Edges did not recover gradually")
+		_check(s._ly == 0.0 and s._rx == 0.0 and s._ry == 0.0 and s._tk == 0.0 and s._pop_hold == 0.0,
+				"Stagger allowed a trick or pump input")
+		previous = s._lx
+	_check(s._lx == 1.0, "Full steering did not return after the stagger")
+	for input in ["in_lx", "in_ly", "in_rx", "in_ry", "in_pop", "in_tuck"]:
+		s.set(input, 0.0)
 	s.trick_done.disconnect(cb)
 	s.landed.disconnect(lcb)
 	# A sketchy landing breaks the park combo; the new trick starts a fresh chain.

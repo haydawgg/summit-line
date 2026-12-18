@@ -33,7 +33,7 @@ func _contact(course: Course, rail: Dictionary) -> void:
 	var along := Vector3(b.x - a.x, 0, b.z - a.z)
 	var across := Vector3.UP.cross(along).normalized()
 	var found := false
-	for n in course.get_children():
+	for n in course.find_children("*", "MeshInstance3D", true, false):
 		if not n is MeshInstance3D or not n.position.is_equal_approx(a):
 			continue
 		found = true

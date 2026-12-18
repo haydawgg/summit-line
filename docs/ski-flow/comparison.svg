@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1470 475" role="img" aria-labelledby="title desc">
+<title id="title">Three changes to ski flow</title>
+<desc id="desc">Matched scripted traces of glove contact, return of steering, and the offset box-to-rail path.</desc>
+<style>text{font-family:system-ui,-apple-system,Segoe UI,sans-serif;fill:#edf5fc}.muted{fill:#a7bdce}.label{font-size:13px}.tiny{font-size:11px}.title{font-weight:750}</style>
+<rect width="1470" height="475" rx="19" fill="#0c1824"/>
+<text x="30" y="43" text-anchor="start" font-size="27" class="title">Ski flow / matched input comparisons</text>
+<text x="30" y="69" text-anchor="start" font-size="14" class="muted">Summit Line · Godot 4.8 game-state traces, not screenshots</text>
+<rect x="30" y="94" width="453" height="349" rx="14" fill="#132536" stroke="#2b4358"/>
+<text x="50" y="125" text-anchor="start" font-size="13" class="title" style="fill:#57dfc6">01</text>
+<text x="81" y="125" text-anchor="start" font-size="21" class="title">The second grab connects</text>
+<text x="50" y="149" text-anchor="start" font-size="12" class="muted">Same medium jump, same 559-point Safety / Tip.</text>
+<path d="M83.00 183.00L83.00 342.00" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="83.0" y="359" text-anchor="middle" font-size="11" class="muted">0</text>
+<path d="M213.36 183.00L213.36 342.00" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="213.35714285714286" y="359" text-anchor="middle" font-size="11" class="muted">100</text>
+<path d="M343.71 183.00L343.71 342.00" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="343.7142857142857" y="359" text-anchor="middle" font-size="11" class="muted">200</text>
+<path d="M83.00 342.00L448.00 342.00" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="74" y="346.0" text-anchor="end" font-size="11" class="muted">0</text>
+<path d="M83.00 295.24L448.00 295.24" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="74" y="299.2352941176471" text-anchor="end" font-size="11" class="muted">25</text>
+<path d="M83.00 248.47L448.00 248.47" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="74" y="252.47058823529412" text-anchor="end" font-size="11" class="muted">50</text>
+<path d="M83.00 201.71L448.00 201.71" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="74" y="205.7058823529412" text-anchor="end" font-size="11" class="muted">75</text>
+<text x="83" y="175" text-anchor="start" font-size="11" class="muted">hand to ski target (cm)</text>
+<text x="448" y="376" text-anchor="end" font-size="11" class="muted">ms holding Tip</text>
+<path d="M83.00 336.39L448.00 336.39" fill="none" stroke="#57dfc6" stroke-width="1" stroke-dasharray="3 4"/>
+<path d="M408.89 342.00L408.89 183.00" fill="none" stroke="#ffd479" stroke-width="1.1" stroke-dasharray="3 4"/>
+<polyline points="93.86,291.51 115.59,292.50 137.32,293.18 159.04,291.73 180.77,286.68 202.49,277.70 224.22,265.53 245.95,251.42 267.67,236.88 289.40,223.68 311.12,213.26 332.85,207.36 354.58,207.69 376.30,215.31 398.03,228.36 419.76,244.71 441.48,262.65" fill="none" stroke="#ff9d92" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="93.86,293.62 115.59,283.43 137.32,250.52 159.04,219.58 180.77,206.79 202.49,213.88 224.22,231.41 245.95,252.96 267.67,277.02 289.40,303.77 311.12,328.55 332.85,341.33 354.58,341.54 376.30,341.58 398.03,341.62 419.76,341.65 441.48,341.68" fill="none" stroke="#57dfc6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="332.85" cy="341.33" r="4" fill="#57dfc6"/>
+<path d="M51.00 394.00L73.00 394.00" fill="none" stroke="#ff9d92" stroke-width="2.7"/>
+<text x="80" y="399" text-anchor="start" font-size="12" class="">Before: 26.1 cm min</text>
+<path d="M251.00 394.00L273.00 394.00" fill="none" stroke="#57dfc6" stroke-width="2.7"/>
+<text x="280" y="399" text-anchor="start" font-size="12" class="">After: 0.2 cm min</text>
+<text x="51" y="423" text-anchor="start" font-size="12" class="muted">Contact by 192 ms; scoring hold is 250 ms.</text>
+<rect x="508" y="94" width="453" height="349" rx="14" fill="#132536" stroke="#2b4358"/>
+<text x="528" y="125" text-anchor="start" font-size="13" class="title" style="fill:#57dfc6">02</text>
+<text x="559" y="125" text-anchor="start" font-size="21" class="title">Steering during the stumble</text>
+<text x="528" y="149" text-anchor="start" font-size="12" class="muted">Same 12.1° sketchy landing, with the same penalty.</text>
+<path d="M561.00 183.00L561.00 342.00" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="561.0" y="359" text-anchor="middle" font-size="11" class="muted">0</text>
+<path d="M665.29 183.00L665.29 342.00" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="665.2857142857143" y="359" text-anchor="middle" font-size="11" class="muted">100</text>
+<path d="M769.57 183.00L769.57 342.00" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="769.5714285714286" y="359" text-anchor="middle" font-size="11" class="muted">200</text>
+<path d="M873.86 183.00L873.86 342.00" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="873.8571428571429" y="359" text-anchor="middle" font-size="11" class="muted">300</text>
+<path d="M561.00 323.65L926.00 323.65" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="552" y="327.65384615384613" text-anchor="end" font-size="11" class="muted">-10</text>
+<path d="M561.00 262.50L926.00 262.50" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="552" y="266.5" text-anchor="end" font-size="11" class="muted">0</text>
+<path d="M561.00 201.35L926.00 201.35" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="552" y="205.34615384615384" text-anchor="end" font-size="11" class="muted">10</text>
+<text x="561" y="175" text-anchor="start" font-size="11" class="muted">change in ski heading (degrees)</text>
+<text x="926" y="376" text-anchor="end" font-size="11" class="muted">ms after landing</text>
+<polyline points="561.00,262.50 578.38,262.50 595.76,262.50 613.14,262.50 630.52,262.50 647.90,262.50 665.29,262.50 682.67,262.50 700.05,262.50 717.43,262.50 734.81,262.50 752.19,262.50 769.57,262.50 786.95,262.50 804.33,262.50 821.71,262.50 839.10,262.50 856.48,262.50 873.86,262.50 891.24,262.48 908.62,262.21" fill="none" stroke="#ff9d92" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="561.00,262.50 578.38,262.50 595.76,262.50 613.14,262.50 630.52,262.50 647.90,262.50 665.29,262.50 682.67,262.50 700.05,262.50 717.43,262.50 734.81,262.50 752.19,262.50 769.57,262.50 786.95,262.50 804.33,262.50 821.71,262.50 839.10,262.50 856.48,262.50 873.86,262.50 891.24,262.52 908.62,262.79" fill="none" stroke="#ff9d92" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="3 3"/>
+<polyline points="561.00,262.50 578.38,262.28 595.76,261.70 613.14,260.78 630.52,259.53 647.90,257.94 665.29,256.04 682.67,253.83 700.05,251.32 717.43,248.53 734.81,245.48 752.19,242.16 769.57,238.61 786.95,234.83 804.33,230.84 821.71,226.65 839.10,222.29 856.48,217.76 873.86,213.09 891.24,208.32 908.62,203.56" fill="none" stroke="#57dfc6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="561.00,262.50 578.38,262.72 595.76,263.30 613.14,264.22 630.52,265.47 647.90,267.06 665.29,268.97 682.67,271.18 700.05,273.68 717.43,276.47 734.81,279.53 752.19,282.85 769.57,286.41 786.95,290.19 804.33,294.19 821.71,298.38 839.10,302.75 856.48,307.29 873.86,311.97 891.24,316.75 908.62,321.52" fill="none" stroke="#57dfc6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 3"/>
+<path d="M769.57 342.00L769.57 183.00" fill="none" stroke="#ffd479" stroke-width="1.1" stroke-dasharray="3 4"/>
+<path d="M529.00 394.00L551.00 394.00" fill="none" stroke="#ff9d92" stroke-width="2.7"/>
+<text x="558" y="399" text-anchor="start" font-size="12" class="">Before: locked</text>
+<path d="M720.00 394.00L742.00 394.00" fill="none" stroke="#57dfc6" stroke-width="2.7"/>
+<text x="749" y="399" text-anchor="start" font-size="12" class="">After: both ways</text>
+<text x="529" y="423" text-anchor="start" font-size="12" class="muted">First steering response: 317 ms → 17 ms.</text>
+<rect x="986" y="94" width="453" height="349" rx="14" fill="#132536" stroke="#2b4358"/>
+<text x="1006" y="125" text-anchor="start" font-size="13" class="title" style="fill:#57dfc6">03</text>
+<text x="1037" y="125" text-anchor="start" font-size="21" class="title">An optional box-to-rail line</text>
+<text x="1006" y="149" text-anchor="start" font-size="12" class="muted">Real paths in Park Jam. Top view; height still matters.</text>
+<path d="M1062.55 183.00L1062.55 342.00" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="1062.5483870967741" y="359" text-anchor="middle" font-size="11" class="muted">334</text>
+<path d="M1156.74 183.00L1156.74 342.00" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="1156.741935483871" y="359" text-anchor="middle" font-size="11" class="muted">342</text>
+<path d="M1250.94 183.00L1250.94 342.00" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="1250.9354838709678" y="359" text-anchor="middle" font-size="11" class="muted">350</text>
+<path d="M1345.13 183.00L1345.13 342.00" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="1345.1290322580644" y="359" text-anchor="middle" font-size="11" class="muted">358</text>
+<path d="M1039.00 342.00L1404.00 342.00" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="1030" y="346.0" text-anchor="end" font-size="11" class="muted">10</text>
+<path d="M1039.00 302.25L1404.00 302.25" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="1030" y="306.25" text-anchor="end" font-size="11" class="muted">11</text>
+<path d="M1039.00 262.50L1404.00 262.50" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="1030" y="266.5" text-anchor="end" font-size="11" class="muted">12</text>
+<path d="M1039.00 222.75L1404.00 222.75" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="1030" y="226.75" text-anchor="end" font-size="11" class="muted">13</text>
+<path d="M1039.00 183.00L1404.00 183.00" fill="none" stroke="#314353" stroke-width="1"/>
+<text x="1030" y="187.0" text-anchor="end" font-size="11" class="muted">14</text>
+<text x="1039" y="175" text-anchor="start" font-size="11" class="muted">cross-slope position (m)</text>
+<text x="1404" y="376" text-anchor="end" font-size="11" class="muted">distance downhill (m)</text>
+<polyline points="1050.77,233.43 1215.61,223.57" fill="none" stroke="#ffd479" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="1233.73,309.95 1333.80,303.96" fill="none" stroke="#ffd479" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1050.774193548387" y="202.8" text-anchor="start" font-size="11" class="title" style="fill:#ffd479">LONG BOX</text>
+<text x="1274.483870967742" y="326.81500000000005" text-anchor="start" font-size="11" class="title" style="fill:#ffd479">RAIL</text>
+<polyline points="1174.06,226.05 1174.06,226.05 1179.62,225.72 1185.17,225.39 1190.70,225.05 1196.23,224.72 1201.74,224.39 1207.24,224.06 1212.74,223.73 1218.22,223.41 1223.69,223.08 1229.15,222.75 1234.60,222.43 1240.04,222.10 1245.47,221.78 1250.89,221.45 1256.30,221.13 1261.69,220.80 1267.08,220.48 1272.46,220.16 1277.82,219.84 1283.18,219.52 1288.52,219.20 1293.86,218.88 1299.18,218.56 1304.49,218.24 1309.79,217.93 1315.08,217.61" fill="none" stroke="#ff9d92" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="1174.07,226.56 1174.07,226.56 1179.64,230.33 1185.21,234.08 1190.77,237.83 1196.31,241.58 1201.85,245.31 1207.37,249.04 1212.88,252.77 1218.38,256.48 1223.87,260.19 1229.35,263.89 1234.82,267.59 1240.28,271.27 1245.72,274.95 1251.16,278.63 1256.58,282.29 1261.99,285.95 1267.39,289.60 1272.78,293.24 1278.16,296.87 1280.85,298.69" fill="none" stroke="#b5a2e4" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 4"/>
+<polyline points="1174.07,226.56 1174.07,226.56 1179.64,230.32 1185.21,234.07 1190.77,237.82 1196.31,241.57 1201.85,245.30 1207.37,249.03 1212.88,252.75 1218.38,256.47 1223.87,260.18 1229.35,263.88 1234.82,267.57 1240.28,271.26 1245.73,274.94 1251.16,278.61 1256.59,282.28 1262.00,285.94 1267.41,289.59 1272.80,293.23 1277.66,307.32 1283.18,306.99 1288.70,306.66 1294.24,306.32 1299.78,305.99 1305.33,305.66 1310.90,305.33 1316.47,304.99 1322.05,304.66 1327.64,304.33 1333.23,303.99 1338.69,303.65 1344.28,303.31 1349.86,302.97 1355.42,302.63 1360.97,302.30 1366.51,301.97 1372.04,301.63 1377.56,301.30 1383.07,300.97 1384.45,300.89" fill="none" stroke="#57dfc6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="1174.07" cy="226.56" r="4" fill="#fff"/>
+<path d="M1007.00 394.00L1029.00 394.00" fill="none" stroke="#ff9d92" stroke-width="2.7"/>
+<text x="1036" y="399" text-anchor="start" font-size="12" class="">Straight</text>
+<path d="M1130.00 394.00L1152.00 394.00" fill="none" stroke="#57dfc6" stroke-width="2.7"/>
+<text x="1159" y="399" text-anchor="start" font-size="12" class="">Transfer</text>
+<path d="M1250.00 394.00L1272.00 394.00" fill="none" stroke="#b5a2e4" stroke-width="2.7" stroke-dasharray="4 4"/>
+<text x="1279" y="399" text-anchor="start" font-size="12" class="">Short miss</text>
+<text x="1007" y="423" text-anchor="start" font-size="12" class="muted">The short hop passes below the crown; no pull-in.</text>
+</svg>
