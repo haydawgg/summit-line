@@ -20,8 +20,9 @@ func _capture() -> void:
 	root.add_child(game)
 	current_scene = game
 	game.set_process(false)
-	if game._play == null or game.quality != 2 or game._play.length < FRAMES * 10:
-		push_error("Pass a five-second or longer --replay and --quality=2.")
+	var expected_quality := int(OS.get_environment("SUMMIT_CAPTURE_QUALITY")) if OS.has_environment("SUMMIT_CAPTURE_QUALITY") else 2
+	if game._play == null or game.quality != expected_quality or game._play.length < FRAMES * 10:
+		push_error("Pass a five-second or longer --replay and the requested quality preset.")
 		quit(2)
 		return
 	# The seeded noise textures generate on worker threads. Don't start a clip

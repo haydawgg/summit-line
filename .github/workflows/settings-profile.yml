@@ -1,0 +1,69 @@
+name: Rendered graphics settings study
+# Run on demand. Ordinary pushes/PRs do not start this software-renderer study.
+on:
+  workflow_dispatch:
+    inputs:
+      baseline_quality:
+        description: "Baseline F3 preset (2 High, 1 Medium, 0 Low)"
+        type: choice
+        options: ['2', '1', '0']
+        default: '2'
+      candidate_quality:
+        description: "Candidate F3 preset"
+        type: choice
+        options: ['2', '1', '0']
+        default: '1'
+      treatment:
+        description: "Optional candidate-only diagnostic override"
+        type: choice
+        options: [stock, fxaa, atlas-2048, fixed-penumbra, combined, range-240, two-cascades, near-shadows, no-ssao, low-ssao, no-glow, no-mist, near-no-ssao]
+        default: stock
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [park, race]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        id: gd
+        with:
+          path: ~/godot
+          key: godot-4.8-linux
+      - name: Get Godot 4.8
+        if: steps.gd.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/godot && cd ~/godot
+          curl -fsSL -o godot.zip https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip
+          unzip -qo godot.zip
+          mv Godot_v4.8-stable_linux.x86_64 godot && chmod +x godot
+      - name: Prepare software Vulkan
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth mesa-vulkan-drivers
+      - name: Compare matched frames
+        env:
+          MODE: ${{ matrix.mode }}
+          BEFORE: ${{ inputs.baseline_quality }}
+          AFTER: ${{ inputs.candidate_quality }}
+          TREATMENT: ${{ inputs.treatment }}
+        run: |
+          export GODOT_BIN="$HOME/godot/godot"
+          xvfb-run -a -s "-screen 0 1024x768x24" python3 tools/compare-frame-profile.py . . \
+            --output results --resolution 960x540 --warmup 18 --frames 42 --sim-hz 24 --pairs 2 \
+            --modes "$MODE" --baseline-quality "$BEFORE" --candidate-quality "$AFTER" --candidate-treatment "$TREATMENT"
+          cat results/summary.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: settings-${{ matrix.mode }}
+          path: results/
+          if-no-files-found: error
+          retention-days: 14

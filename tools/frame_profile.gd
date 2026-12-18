@@ -13,6 +13,10 @@ var calls := PackedInt32Array()
 var primitives := PackedInt32Array()
 var first_state := {}
 var capture := ""
+var treatment := "stock"
+var expected_quality := 2
+var expected_adapter := ""
+var mist: Node3D
 
 
 func _initialize() -> void:
@@ -21,7 +25,13 @@ func _initialize() -> void:
 
 func _start() -> void:
 	for arg in OS.get_cmdline_user_args():
-		if arg.begins_with("--warmup="):
+		if arg.begins_with("--expect-adapter="):
+			expected_adapter = arg.trim_prefix("--expect-adapter=")
+		elif arg.begins_with("--profile-treatment="):
+			treatment = arg.trim_prefix("--profile-treatment=")
+		elif arg.begins_with("--quality="):
+			expected_quality = int(arg.get_slice("=", 1))
+		elif arg.begins_with("--warmup="):
 			warmup = maxi(1, int(arg.get_slice("=", 1)))
 		elif arg.begins_with("--samples="):
 			frames = maxi(1, int(arg.get_slice("=", 1)))
@@ -29,6 +39,11 @@ func _start() -> void:
 			capture = arg.trim_prefix("--snapshot=")
 	if DisplayServer.get_name() == "headless" or RenderingServer.get_current_rendering_method() != "forward_plus":
 		push_error("Use a real window with the Forward+ renderer; a headless run does not measure FPS.")
+		quit(2)
+		return
+	var adapter := RenderingServer.get_video_adapter_name()
+	if not expected_adapter.is_empty() and adapter.findn(expected_adapter) < 0:
+		push_error("Expected adapter containing '%s', got '%s'." % [expected_adapter, adapter])
 		quit(2)
 		return
 	seed(2026)
@@ -39,10 +54,45 @@ func _start() -> void:
 	game = scene.instantiate() as SummitGame
 	root.add_child(game)
 	current_scene = game
-	if not game.autopilot or game.quality != 2:
-		push_error("Expected --autoplay --quality=2.")
+	# Some older art baselines predate the separate valley mist node.
+	mist = game.get("valley_mist") as Node3D
+	if not game.autopilot or game.quality != expected_quality:
+		push_error("Expected an autoplay run with the requested quality preset.")
 		quit(2)
 		return
+	# These overrides are diagnostic only. They never touch the player's settings.
+	if treatment not in ["stock", "fxaa", "atlas-2048", "fixed-penumbra", "combined",
+			"range-240", "two-cascades", "near-shadows", "no-ssao", "low-ssao", "no-glow", "no-mist", "near-no-ssao"]:
+		push_error("Unknown profile treatment: " + treatment)
+		quit(2)
+		return
+	if treatment in ["fxaa", "combined"]:
+		root.msaa_3d = Viewport.MSAA_DISABLED
+		root.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
+	if treatment in ["atlas-2048", "combined", "near-shadows", "near-no-ssao"]:
+		RenderingServer.directional_shadow_atlas_set_size(2048, true)
+	if treatment in ["fixed-penumbra", "combined"]:
+		# Keep filtered directional shadows and all cascades; disable variable penumbra only.
+		game.sun.light_angular_distance = 0.0
+	if treatment in ["range-240", "near-shadows", "near-no-ssao"]:
+		game.sun.directional_shadow_max_distance = 240.0
+	if treatment in ["two-cascades", "near-shadows", "near-no-ssao"]:
+		game.sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+		# A four-cascade 3% split is unsuitable for two maps: keep the skier and
+		# nearby features in the first map instead of switching at 7–11 metres.
+		game.sun.directional_shadow_split_1 = 0.15
+	if treatment in ["no-ssao", "near-no-ssao"]:
+		game.env.ssao_enabled = false
+	if treatment == "low-ssao":
+		RenderingServer.environment_set_ssao_quality(RenderingServer.ENV_SSAO_QUALITY_LOW, true, 0.5, 2, 50.0, 300.0)
+	if treatment == "no-glow":
+		game.env.glow_enabled = false
+	if treatment == "no-mist":
+		if mist == null:
+			push_error("This revision has no valley mist to disable.")
+			quit(2)
+			return
+		mist.visible = false
 	RenderingServer.frame_post_draw.connect(_on_draw)
 
 
@@ -79,7 +129,11 @@ func _on_draw() -> void:
 		"frame_us": Array(durations), "draw_calls": Array(calls), "primitives": Array(primitives),
 		"start": first_state, "end": _state(), "warmup": warmup, "samples": frames,
 		"size": str(root.size), "quality": game.quality, "msaa": int(root.msaa_3d),
-		"ssao": game.env.ssao_enabled, "glow": game.env.glow_enabled,
+		"ssao": game.env.ssao_enabled, "glow": game.env.glow_enabled, "treatment": treatment,
+		"screen_aa": int(root.screen_space_aa), "sun_angle": game.sun.light_angular_distance,
+		"sun_shadow_mode": int(game.sun.directional_shadow_mode),
+		"sun_split_1": game.sun.directional_shadow_split_1,
+		"sun_shadow_m": game.sun.directional_shadow_max_distance, "mist": mist.visible if mist != null else null,
 		"renderer": RenderingServer.get_current_rendering_method(), "gpu": RenderingServer.get_video_adapter_name(),
 		"godot": Engine.get_version_info().string, "vsync_mode": int(DisplayServer.window_get_vsync_mode())
 	}

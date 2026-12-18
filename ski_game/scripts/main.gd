@@ -2305,12 +2305,14 @@ func _take_shot() -> void:
 	_taking_shot = false
 
 
-## Rendering cost presets (F3). HIGH matches project.godot.
+## Rendering cost presets (F3). High is the full-fidelity default.
 func _apply_quality() -> void:
 	var vp := get_viewport()
 	vp.msaa_3d = Viewport.MSAA_2X if quality == 2 else Viewport.MSAA_DISABLED
 	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED if quality == 2 else Viewport.SCREEN_SPACE_AA_FXAA
-	env.ssao_enabled = quality > 0
+	# Medium keeps the real sun shadows, glow and mist; this screen-space
+	# contact-darkening pass was costly for little change on the ski routes.
+	env.ssao_enabled = quality == 2
 	env.glow_enabled = quality > 0
 	valley_mist.visible = quality > 0
 	RenderingServer.directional_shadow_atlas_set_size(4096 if quality == 2 else 2048, true)

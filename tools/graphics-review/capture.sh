@@ -8,6 +8,10 @@ if [[ $# != 4 || ( "$4" != park && "$4" != race ) ]]; then
 fi
 base=$(realpath "$1"); candidate=$(realpath "$2"); out=$(realpath -m "$3"); mode=$4
 if [[ -e "$out" ]]; then echo "Use a new output directory" >&2; exit 2; fi
+# Match the actual F3 tier in both checkouts. The default stays High for art reviews.
+quality=${SUMMIT_CAPTURE_QUALITY:-2}
+case "$quality" in 0|1|2) ;; *) echo "SUMMIT_CAPTURE_QUALITY must be 0, 1 or 2" >&2; exit 2;; esac
+export SUMMIT_CAPTURE_QUALITY="$quality"
 capture=$(realpath "$(dirname "$0")/capture.gd")
 godot_bin=$(command -v "${GODOT_BIN:-godot}")
 mkdir -p "$out"
@@ -25,7 +29,7 @@ done
 route=(--startz=190 --vtarget=18)
 if [[ "$mode" == park ]]; then route=(--startz=72 --vtarget=15 --trick=grab=r); fi
 isolated record "$godot_bin" --headless --path "$base/ski_game" --fixed-fps 24 -- \
-  --autoplay "--$mode" --assist=0 --quality=2 "${route[@]}" --quit=6.5 \
+  --autoplay "--$mode" --assist=0 "--quality=$quality" "${route[@]}" --quit=6.5 \
   "--record=$out/route.replay" > "$out/record.log" 2>&1
 test -s "$out/route.replay"
 for spec in before after; do
@@ -33,7 +37,7 @@ for spec in before after; do
   export SUMMIT_CAPTURE_DIR="$scratch/$spec/frames"; mkdir -p "$SUMMIT_CAPTURE_DIR"
   isolated "$spec" "$godot_bin" --windowed --resolution 960x540 --disable-vsync \
     --fixed-fps 24 --audio-driver Dummy --rendering-driver vulkan --rendering-method forward_plus \
-    --path "$tree/ski_game" --script "$capture" -- "--replay=$out/route.replay" --quality=2 \
+    --path "$tree/ski_game" --script "$capture" -- "--replay=$out/route.replay" "--quality=$quality" \
     > "$out/$spec-capture.log" 2>&1
   grep -q VISUAL_REVIEW "$out/$spec-capture.log"
   if grep -E 'SCRIPT ERROR|SHADER ERROR|^ERROR:' "$out/$spec-capture.log"; then exit 1; fi
