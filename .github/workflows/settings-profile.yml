@@ -57,8 +57,7 @@ jobs:
           xvfb-run -a -s "-screen 0 1024x768x24" python3 candidate/tools/compare-frame-profile.py \
             baseline candidate --output "out/$MODE/timings" --resolution 960x540 \
             --modes "$MODE" --pairs 2 --warmup 18 --frames 42 --sim-hz 24 --no-capture \
-            --baseline-quality 1 --candidate-quality 1 --allow-preset-difference sun_shadow_mode \
-            --allow-preset-difference sun_shadow_m --allow-preset-difference sun_split_1
+            --baseline-quality 1 --candidate-quality 1 --allow-preset-difference ssao
           cat "out/$MODE/timings/summary.json"
       - uses: actions/upload-artifact@v4
         if: always()

@@ -39,13 +39,13 @@ func _run() -> void:
 	for index in tiers.size():
 		var q: int = tiers[index]
 		_check(game.quality == q, "F3 did not select graphics tier %d" % q)
-		var mode := DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if q == 2 else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+		var mode := DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if q > 0 else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 		_check(game.sun.directional_shadow_mode == mode, "Wrong shadow-map layout on tier %d" % q)
-		_check(is_equal_approx(game.sun.directional_shadow_split_1, 0.15 if q == 1 else 0.03),
+		_check(is_equal_approx(game.sun.directional_shadow_split_1, 0.03),
 				"Near shadow coverage leaked between tiers (%d)" % q)
-		_check(is_equal_approx(game.sun.directional_shadow_max_distance, [200.0, 240.0, 360.0][q]), "Wrong shadow reach (%d)" % q)
+		_check(is_equal_approx(game.sun.directional_shadow_max_distance, [200.0, 300.0, 360.0][q]), "Wrong shadow reach (%d)" % q)
 		_check(game.sun.shadow_enabled and is_equal_approx(game.sun.light_angular_distance, 0.6), "Sun shadows changed (%d)" % q)
-		_check(game.env.ssao_enabled == (q > 0) and game.env.glow_enabled == (q > 0)
+		_check(game.env.ssao_enabled == (q == 2) and game.env.glow_enabled == (q > 0)
 				and game.valley_mist.visible == (q > 0), "Atmosphere changed on tier %d" % q)
 		if index + 1 < tiers.size():
 			await _f3()

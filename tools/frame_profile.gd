@@ -16,6 +16,7 @@ var capture := ""
 var treatment := "stock"
 var expected_quality := 2
 var expected_adapter := ""
+var mist: Node3D
 
 
 func _initialize() -> void:
@@ -53,6 +54,8 @@ func _start() -> void:
 	game = scene.instantiate() as SummitGame
 	root.add_child(game)
 	current_scene = game
+	# Some older art baselines predate the separate valley mist node.
+	mist = game.get("valley_mist") as Node3D
 	if not game.autopilot or game.quality != expected_quality:
 		push_error("Expected an autoplay run with the requested quality preset.")
 		quit(2)
@@ -85,7 +88,11 @@ func _start() -> void:
 	if treatment == "no-glow":
 		game.env.glow_enabled = false
 	if treatment == "no-mist":
-		game.valley_mist.visible = false
+		if mist == null:
+			push_error("This revision has no valley mist to disable.")
+			quit(2)
+			return
+		mist.visible = false
 	RenderingServer.frame_post_draw.connect(_on_draw)
 
 
@@ -126,7 +133,7 @@ func _on_draw() -> void:
 		"screen_aa": int(root.screen_space_aa), "sun_angle": game.sun.light_angular_distance,
 		"sun_shadow_mode": int(game.sun.directional_shadow_mode),
 		"sun_split_1": game.sun.directional_shadow_split_1,
-		"sun_shadow_m": game.sun.directional_shadow_max_distance, "mist": game.valley_mist.visible,
+		"sun_shadow_m": game.sun.directional_shadow_max_distance, "mist": mist.visible if mist != null else null,
 		"renderer": RenderingServer.get_current_rendering_method(), "gpu": RenderingServer.get_video_adapter_name(),
 		"godot": Engine.get_version_info().string, "vsync_mode": int(DisplayServer.window_get_vsync_mode())
 	}
