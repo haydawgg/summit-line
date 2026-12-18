@@ -25,7 +25,7 @@ A physics-driven alpine ski game made in **Godot 4.8**: a giant-slalom race and 
 
 From the **Park title**, press **K / D-pad Down**. Drop straight into the real middle-Park line: **M kicker → long box (skier's left) or down rail (right) → L kicker**. Normal ski controls, terrain and trick values apply. Land a trick to bank that feature once; ride past it for zero. An **R / Y** during the run, a bail, or the 35-second limit ends that attempt with whatever already counted.
 
-Each scorecard compares its three contributions with the previous best **whole line**, never a theoretical sum of the best individual features. After three attempts the best single total wins. Press **R / Y** for the next run or a fresh series, **F6 / L3** to watch the finished attempt, **F5** to save it, or **Backspace / Back** for the title. This jam has its own personal best; it never changes normal Park scores, challenges, markers, or the full-run replay slot. Watching a replay awards nothing.
+Each scorecard compares its three contributions with the previous best **whole line**, never a theoretical sum of the best individual features. After three attempts the best single total wins. Press **R / Y** for the next run or a fresh series, **F6 / L3** to watch the finished attempt, **F5** to save it, or **Backspace / Back** for the title. This jam has its own personal best; it never changes normal Park scores, challenges, markers, or the full-run replay slot. Watching a replay awards nothing. [Watch the line and compare both scorecards](docs/park-jam/README.md).
 
 ## Running it
 

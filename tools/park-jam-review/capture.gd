@@ -4,6 +4,7 @@ extends "res://tests/park_jam.gd"
 const FPS := 20
 const STEPS := 240 / FPS
 var frames := 0
+var saved := 0
 var out := ""
 var stills_only := false
 var got_scorecard := false
@@ -56,7 +57,7 @@ func _run() -> void:
 	game.queue_free()
 	await process_frame
 	await process_frame
-	print("NATIVE_JAM_FRAMES ", frames)
+	print("NATIVE_JAM_FRAMES ", saved, " of ", frames, " simulated; plus a separate fork scorecard")
 	quit(1 if failed else 0)
 
 
@@ -82,4 +83,5 @@ func capture_frame(phase: int) -> void:
 		push_error("Could not capture the real game viewport")
 		quit(2)
 		return
+	saved += 1
 	frames += 1
