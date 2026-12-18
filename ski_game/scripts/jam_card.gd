@@ -48,7 +48,8 @@ func _draw() -> void:
 		_label(pos + Vector2(20, 29), tag, 19, ICE)
 		var cues := ["01   M KICKER  ·  Stay central", "02   BOX LEFT  /  RAIL RIGHT", "03   L KICKER  ·  Back to centre"]
 		_label(pos + Vector2(20, 63), cues[clampi(stage, 0, 2)], 22)
-		_label(pos + Vector2(20, 90), "Best single line wins   ·   R / Y ends this run", 16, DIM, false)
+		var action := "R / Y   Back to the live Jam" if jam.playback else "Best single line wins   ·   R / Y ends this run"
+		_label(pos + Vector2(20, 90), action, 16, DIM, false)
 		return
 	var view := get_viewport_rect().size
 	pos = Vector2((view.x - 580.0) / 2.0, (view.y - 448.0) / 2.0)
@@ -66,7 +67,10 @@ func _draw() -> void:
 		var name: String = jam.route.to_upper() if i == 1 and jam.route != "" else ParkJam.LABELS[i]
 		_label(pos + Vector2(28, y), name, 22)
 		_label(pos + Vector2(265, y), str(jam.points[i]) if jam.landed[i] else "0  ·  MISS", 20, Color.WHITE if jam.landed[i] else DIM)
-		_label(pos + Vector2(405, y), "—" if jam.reference.is_empty() else str(jam.reference[i]), 20, DIM)
+		var prior := "—" if jam.reference.is_empty() else str(jam.reference[i])
+		if i == 1 and jam.reference_route != "" and jam.reference_route != jam.route:
+			prior += "  ·  " + ("BOX" if jam.reference_route == "long box" else "RAIL")
+		_label(pos + Vector2(405, y), prior, 20, DIM)
 	var winner := jam.series_winner()
 	var line := "One line counts. Missed features earn zero."
 	if not jam.playback and winner >= 0:

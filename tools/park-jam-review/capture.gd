@@ -13,6 +13,11 @@ func _run() -> void:
 		push_error("Set SUMMIT_JAM_FRAMES and run on a real or virtual display")
 		quit(2)
 		return
+	var profile := isolated_profile()
+	if profile.is_empty():
+		push_error("Could not isolate capture profile")
+		quit(2)
+		return
 	root.add_child(game)
 	game.set_process(false)
 	await process_frame
@@ -29,7 +34,22 @@ func _run() -> void:
 			" points=", game.jam.points, " route=", game.jam.route)
 	for i in 3 * FPS:
 		await capture_frame(2)
+	# A second, genuine line supplies a still of the prior-best comparison.
+	# Keep the continuous movie strictly the first route, with no time jumps.
+	key(KEY_R)
+	for i in 9000:
+		if game.state != Game.State.RACE:
+			break
+		steer(-10.0)
+		game._process(Game.SUBSTEP)
+	check(game.jam.reason == "LINE COMPLETE" and game.jam.route == "down rail"
+			and game.jam.reference_route == "long box", "Second route did not compare against the first")
+	game._process(0.0)
+	await process_frame
+	await frame_post_drawn()
+	check(root.get_texture().get_image().save_jpg(out.path_join("forks.jpg"), 0.94) == OK, "Missing fork comparison")
 	game.free()
+	remove_profile(profile)
 	print("NATIVE_JAM_FRAMES ", frames)
 	quit(1 if failed else 0)
 

@@ -18,6 +18,8 @@ var points: Array[int] = [0, 0, 0]
 var landed: Array[bool] = [false, false, false]
 var route := ""
 var reference: Array = [] # Frozen before drop-in, one complete previous line.
+var reference_route := ""
+var record_route := ""
 var record: Array = [] # A real line, never per-feature maxima.
 var attempts: Array = [] # This three-run series only; never extended by a replay.
 var ramps: Array = []
@@ -59,11 +61,16 @@ func new_series() -> void:
 	attempts.clear()
 
 
-func begin(number: int, watch: bool, previous: Variant) -> void:
+static func checked_route(value: Variant) -> String:
+	return str(value) if value in ["long box", "down rail"] else ""
+
+
+func begin(number: int, watch: bool, previous: Variant, previous_route := "") -> void:
 	active = true
 	attempt = clampi(number, 1, TRIES)
 	playback = watch
 	reference = checked_row(previous)
+	reference_route = checked_route(previous_route) if not reference.is_empty() else ""
 	requested_end = false
 	reason = ""
 	points = [0, 0, 0]
@@ -130,6 +137,7 @@ func seal(outcome: String, eligible: bool) -> bool:
 	attempts.append(points.duplicate())
 	if eligible and (record.is_empty() or total(points) > total(record)):
 		record = points.duplicate()
+		record_route = route
 		return true
 	return false
 

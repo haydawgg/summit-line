@@ -688,7 +688,7 @@ func _prepare_line(end_z: float, jump_index: int, keep_marker: bool, jam_number:
 		jam.new_series()
 	if jam.active:
 		jam.setup(terrain)
-		jam.begin(jam_number, false, jam.record)
+		jam.begin(jam_number, false, jam.record, jam.record_route)
 	jam_card.refresh(0.0)
 	jumps.reset(terrain, jump_index if mode == Mode.PARK and end_z <= 0.0 else -1)
 	jump_card.refresh(hud.hints_enabled)
@@ -1179,6 +1179,7 @@ func _begin_recording() -> void:
 	elif jam.active:
 		_rec.header.jam_attempt = jam.attempt
 		_rec.header.jam_reference = jam.reference.duplicate()
+		_rec.header.jam_reference_route = jam.reference_route
 	_run_tick = 0
 
 
@@ -1265,7 +1266,7 @@ func _begin_playback(r: Replay) -> void:
 	_reset_run(float(h.get("first_line_end_z", 0.0)), int(h.get("jump_session", -1)), true,
 			clampi(int(h.get("jam_attempt", 0)), 0, ParkJam.TRIES))
 	if jam.active:
-		jam.begin(jam.attempt, true, h.get("jam_reference", []))
+		jam.begin(jam.attempt, true, h.get("jam_reference", []), ParkJam.checked_route(h.get("jam_reference_route", "")))
 	# These are working state for recorded respawns, markers and view options,
 	# never defaults for the next player-controlled run.
 	_replay_setup = {"speed": spawn_i, "switch": spawn_switch, "marker": has_marker,
@@ -1917,7 +1918,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		_enter_title()
 	elif jam.active and not paused:
 		if event.is_action_pressed("respawn"):
-			if state == State.FINISHED:
+			if _play != null or state == State.FINISHED:
 				_start_jam(false)
 			elif _play == null and state == State.RACE:
 				_run_event("jam_end")
@@ -2152,6 +2153,7 @@ func _race_logic(delta: float, previous: Vector3) -> void:
 					# Write just this record, not full Park scores, stats or replay slots.
 					var changes := ConfigFile.new()
 					changes.set_value("park_jam", "best_line", jam.record.duplicate())
+					changes.set_value("park_jam", "best_jib", jam.record_route)
 					_write_config.call_deferred(changes)
 				_finish()
 		return
@@ -2298,6 +2300,7 @@ func _load_best() -> void:
 		best_score = cf.get_value("park", "best", 0)
 		progress.load_from(cf)
 		jam.record = ParkJam.checked_row(cf.get_value("park_jam", "best_line", []))
+		jam.record_route = ParkJam.checked_route(cf.get_value("park_jam", "best_jib", ""))
 		jumps.load_saved(cf.get_value("jumps", "stamps", []), cf.get_value("jumps", "best", []),
 				cf.get_value("jumps", "tries", []))
 		quality = clampi(cf.get_value("settings", "quality", quality), 0, QUALITY_NAMES.size() - 1)

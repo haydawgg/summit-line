@@ -18,6 +18,7 @@ grep -E 'LIVE_JAM_CAPTURE|NATIVE_JAM_FRAMES' "$out/game.log"
 if grep -E 'SCRIPT ERROR|SHADER ERROR|^ERROR:' "$out/"{game,import}.log; then exit 1; fi
 ffmpeg -nostdin -loglevel error -framerate 20 -i "$SUMMIT_JAM_FRAMES/frame-%04d.jpg" \
   -an -c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p -movflags +faststart "$out/park-jam.mp4"
+cp "$SUMMIT_JAM_FRAMES/forks.jpg" "$out/forks.jpg"
 cp "$SUMMIT_JAM_FRAMES/frame-0010.jpg" "$out/title.jpg"
 cp "$SUMMIT_JAM_FRAMES/frame-0170.jpg" "$out/approach.jpg"
 cp "$(find "$SUMMIT_JAM_FRAMES" -name 'frame-*.jpg' | sort | tail -1)" "$out/scorecard.jpg"

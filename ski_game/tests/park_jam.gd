@@ -81,7 +81,34 @@ func ride(lane: float, watch := false) -> void:
 	check(game.state == Game.State.FINISHED, "No scorecard")
 
 
+## Direct --script runs must be as harmless to a real profile as the CI wrapper.
+func isolated_profile() -> String:
+	var original := ProjectSettings.globalize_path("user://")
+	ProjectSettings.set_setting("application/config/use_custom_user_dir", true)
+	ProjectSettings.set_setting("application/config/custom_user_dir_name",
+			"Summit Line Park Jam QA %d-%d" % [OS.get_process_id(), Time.get_ticks_usec()])
+	var path := ProjectSettings.globalize_path("user://")
+	if path == original or DirAccess.make_dir_recursive_absolute(path) != OK:
+		return ""
+	return path
+
+
+func remove_profile(path: String) -> void:
+	var folder := path.path_join("replays")
+	if DirAccess.dir_exists_absolute(folder):
+		for file in DirAccess.get_files_at(folder):
+			DirAccess.remove_absolute(folder.path_join(file))
+		DirAccess.remove_absolute(folder)
+	DirAccess.remove_absolute(path.path_join("summit_line.cfg"))
+	DirAccess.remove_absolute(path)
+
+
 func _run() -> void:
+	var profile := isolated_profile()
+	if profile.is_empty():
+		push_error("Could not isolate the Park Jam QA profile")
+		quit(2)
+		return
 	root.size = Vector2i(1600, 900)
 	root.add_child(game)
 	game.set_process(false)
@@ -118,9 +145,10 @@ func _run() -> void:
 	for lane in [11.0, -10.0, 0.0]:
 		var n := j.attempt
 		var before := j.record.duplicate()
+		var previous_jib := j.record_route
 		ride(lane)
 		route_times.append(game.race_time)
-		check(j.reference == before, "Comparison used current or mixed records")
+		check(j.reference == before and j.reference_route == previous_jib, "Comparison used current, mislabeled or mixed records")
 		check(j.landed == [true, lane != 0.0, true], "Incorrect feature attribution for lane %s" % lane)
 		if lane != 0.0:
 			check(j.route == ("long box" if lane > 0.0 else "down rail"), "Wrong fork")
@@ -135,21 +163,41 @@ func _run() -> void:
 			check(j.points == before_dup, "Duplicate changed sealed score")
 			var row := j.points.duplicate()
 			var end := game.skier.pos
+			await process_frame # Flush the live record before the replay.
+			var profile_bytes := FileAccess.get_file_as_bytes(Game.SAVE_PATH)
+			key(KEY_F5)
+			var files := DirAccess.get_files_at(Game.REPLAY_DIR)
+			check(files.size() == 1 and files[0].begins_with("park_jam_"), "F5 overwrote or mislabeled the full-run slot")
+			var saved := Replay.load_file(Game.REPLAY_DIR.path_join(files[0])) if not files.is_empty() else null
+			check(saved != null and saved.header.jam_attempt == 1 and saved.length == game._run_tick, "F5 lost the terminal tick or header")
+			var actual_best := j.record.duplicate()
+			j.record = [0, 0, 1] # A better imported replay must not become this player's best.
+			if saved != null:
+				game.last_replay = saved
 			pad(JOY_BUTTON_LEFT_STICK)
 			ride(lane, true)
 			check(j.playback and j.points == row and game.skier.pos == end, "Live and replay diverged")
-			check(j.attempts == [row] and j.record == row, "Replay modified the series/record")
+			await process_frame
+			check(j.attempts == [row] and j.record == [0, 0, 1]
+					and FileAccess.get_file_as_bytes(Game.SAVE_PATH) == profile_bytes, "Replay modified the series/profile")
+			j.record = actual_best
 		if n < 3:
 			if n == 1:
 				key(KEY_R)
 			else:
+				key(KEY_F6)
+				for i in 240:
+					game._tick(Game.SUBSTEP)
 				pad(JOY_BUTTON_Y)
+				check(game._play == null and j.attempt == 3 and j.attempts.size() == 2,
+						"Retry from the middle of a replay lost or consumed a live try")
 	check(j.attempt == 3 and j.attempts.size() == 3 and j.series_winner() >= 0, "Missing final best line")
 	check(j.record == j.attempts[j.series_winner()] and j.record[2] < j.attempts[2][2],
 			"Personal best mixed the highest slots from different runs")
 	await process_frame
 	var cf := ConfigFile.new()
-	check(cf.load(Game.SAVE_PATH) == OK and cf.get_value("park_jam", "best_line", []) == j.record, "Jam record did not persist")
+	check(cf.load(Game.SAVE_PATH) == OK and cf.get_value("park_jam", "best_line", []) == j.record
+			and cf.get_value("park_jam", "best_jib", "") == j.record_route, "Jam record did not persist")
 	check(game.best_score == 418 and game.progress.stat_lines() == stats, "Jam polluted non-jam progress")
 	pad(JOY_BUTTON_Y)
 	check(j.attempt == 1 and j.attempts.is_empty(), "New series didn't reset")
@@ -179,5 +227,6 @@ func _run() -> void:
 	key(KEY_K)
 	check(game.mode == Game.Mode.RACE and not j.active and game.state == Game.State.TITLE, "Park Jam leaked into Race")
 	game.free()
+	remove_profile(profile)
 	print("Park Jam routes (simulated s) ", route_times, "  ", "FAILED" if failed else "passed")
 	quit(1 if failed else 0)
