@@ -1,0 +1,66 @@
+name: Matched graphics review
+# Optional capture for art branches. A [graphics-review] commit on art/*
+# requests new evidence, or run it from Actions with a chosen base revision.
+on:
+  push:
+    branches: ["art/**"]
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: "Ref to compare to (usually main)"
+        default: main
+        required: true
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[graphics-review]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [park, race]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: baseline
+          ref: ${{ inputs.baseline || 'main' }}
+          persist-credentials: false
+      - uses: actions/cache@v4
+        id: gd
+        with:
+          path: ~/godot
+          key: godot-4.8-linux
+      - name: Get Godot 4.8
+        if: steps.gd.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/godot && cd ~/godot
+          curl -fsSL -o godot.zip https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip
+          unzip -qo godot.zip
+          mv Godot_v4.8-stable_linux.x86_64 godot && chmod +x godot
+      - name: Prepare software renderer
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth mesa-vulkan-drivers ffmpeg
+      - name: Record and compare
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          export GODOT_BIN="$HOME/godot/godot"
+          echo "Base: $(git -C baseline rev-parse HEAD); candidate: $(git -C candidate rev-parse HEAD)"
+          xvfb-run -a -s "-screen 0 1024x768x24" bash candidate/tools/graphics-review/capture.sh \
+            baseline candidate "output/$MODE" "$MODE"
+          cat "output/$MODE"/{before,after}.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: matched-${{ matrix.mode }}-graphics
+          path: output/
+          if-no-files-found: error
+          retention-days: 14
+
