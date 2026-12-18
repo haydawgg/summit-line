@@ -562,7 +562,7 @@ func _setup_environment() -> void:
 	sky.radiance_size = Sky.RADIANCE_SIZE_256
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.85
+	env.ambient_light_energy = 0.87
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	env.tonemap_exposure = 1.0
@@ -576,13 +576,15 @@ func _setup_environment() -> void:
 	env.glow_hdr_threshold = 1.2
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.52, 0.68, 0.89)
-	env.fog_density = 0.00014
-	env.fog_sun_scatter = 0.20
-	env.fog_aerial_perspective = 0.28
+	# A neutral ice veil separates the back ridges, without blue-washing the
+	# foreground or adding another fog pass. The valley shell supplies the low banks.
+	env.fog_light_color = Color(0.67, 0.76, 0.86)
+	env.fog_density = 0.00017
+	env.fog_sun_scatter = 0.12
+	env.fog_aerial_perspective = 0.22
 	env.fog_sky_affect = 0.0
 	env.adjustment_enabled = true
-	env.adjustment_saturation = 1.12
+	env.adjustment_saturation = 1.06
 	env.adjustment_contrast = 1.03
 	# Gentle split tone: cooler shadows, warmer highlights.
 	var grade := Gradient.new()
@@ -599,8 +601,8 @@ func _setup_environment() -> void:
 	add_child(we)
 
 	sun = DirectionalLight3D.new()
-	sun.light_color = Color(1.0, 0.89, 0.75)
-	sun.light_energy = 1.94
+	sun.light_color = Color(1.0, 0.92, 0.83)
+	sun.light_energy = 1.82
 	sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	sun.directional_shadow_max_distance = 360.0

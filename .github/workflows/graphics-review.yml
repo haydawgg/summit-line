@@ -56,6 +56,14 @@ jobs:
           xvfb-run -a -s "-screen 0 1024x768x24" bash candidate/tools/graphics-review/capture.sh \
             baseline candidate "output/$MODE" "$MODE"
           cat "output/$MODE"/{before,after}.json
+      - name: Sample rendering cost without capturing frames
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          export GODOT_BIN="$HOME/godot/godot"
+          xvfb-run -a -s "-screen 0 1024x768x24" python3 candidate/tools/compare-frame-profile.py \
+            baseline candidate --output "output/$MODE/benchmark" --resolution 960x540 \
+            --modes "$MODE" --pairs 2 --warmup 18 --frames 42 --sim-hz 24 --no-capture
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -63,4 +71,3 @@ jobs:
           path: output/
           if-no-files-found: error
           retention-days: 14
-

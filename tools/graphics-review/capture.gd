@@ -78,4 +78,3 @@ func _capture() -> void:
 	metrics.close()
 	print("VISUAL_REVIEW ", JSON.stringify(meta))
 	quit()
-

@@ -45,4 +45,3 @@ for spec in before after; do
 done
 cmp "$out/before-states.txt" "$out/after-states.txt"
 echo "$mode: all 120 frames follow the same physics ticks and camera."
-
