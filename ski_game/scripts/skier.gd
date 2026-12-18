@@ -348,6 +348,10 @@ func _show_rig_mode() -> void:
 	if not _rig_ready:
 		return
 	var skeletal := rig_mode == "skeletal"
+	if skeletal:
+		# Segmented frames keep rig_pose current without writing the hidden skeleton.
+		# Catch up before revealing the skin, even between visual updates.
+		_apply_rig_pose()
 	for key in _RIG_HIDE:
 		if m.has(key):
 			(m[key] as MeshInstance3D).visible = not skeletal
@@ -3761,7 +3765,7 @@ func _build_rig(jacket_mat: Material, pants_mat: Material) -> void:
 ## Drive the skeleton bones from rig_pose (body space). Local bone poses are
 ## derived from the desired global transforms through the parent chain.
 func _apply_rig_pose() -> void:
-	if _rig_skeleton == null or rig_pose.is_empty():
+	if rig_mode != "skeletal" or _rig_skeleton == null or rig_pose.is_empty():
 		return
 	var globals := {}
 	for i in RIG_BONES.size():

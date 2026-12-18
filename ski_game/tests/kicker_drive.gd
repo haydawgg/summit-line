@@ -23,11 +23,33 @@ func _run() -> void:
 	root.size = Vector2i(1600, 900)
 	root.add_child(game)
 	game.set_process(false)
+	_check_lip_normals(game.terrain)
 	for hz in [30, 60, 144]:
 		_pop(hz)
 	game.free()
 	print("Kicker drive ", "FAILED" if failed else "passed")
 	quit(1 if failed else 0)
+
+
+## At each takeoff (including lips on bin boundaries), the slope sample on
+## the inside must stop at the lip. Outside its width the stencil is centred.
+func _check_lip_normals(t: Terrain) -> void:
+	for f in t.features:
+		for offset: float in [-0.25, 0.0, 0.25]:
+			var z := float(f.lip) + offset
+			for inside in [true, false]:
+				var x := t.center_x(z) + float(f.d)
+				if not inside:
+					x += float(f.w) * 0.5 + float(f.fall) + 0.01
+				var back := Terrain.NORMAL_STEP
+				var front := Terrain.NORMAL_STEP
+				if inside and offset <= 0.0:
+					front = -offset
+				elif inside:
+					back = offset
+				var slope := (t.height(x, z + front) - t.height(x, z - back)) / (front + back)
+				var n := t.normal(x, z)
+				_check(is_equal_approx(-n.z / n.y, slope), "Wrong slope stencil at lip %s, offset %s" % [f.lip, offset])
 
 
 func _span(s: Skier) -> float:
