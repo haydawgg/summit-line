@@ -15,13 +15,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {case: high-vs-medium, before: 2, after: 1, treatment: stock}
-          - {case: high-vs-low, before: 2, after: 0, treatment: stock}
-          - {case: high-fxaa, before: 2, after: 2, treatment: fxaa}
-          - {case: high-atlas, before: 2, after: 2, treatment: atlas-2048}
-          - {case: high-sun, before: 2, after: 2, treatment: fixed-penumbra}
-          - {case: high-combined, before: 2, after: 2, treatment: combined}
-          - {case: medium-sun, before: 1, after: 1, treatment: fixed-penumbra}
+          - {case: high-shadow-range, before: 2, after: 2, treatment: range-240}
+          - {case: high-shadow-splits, before: 2, after: 2, treatment: two-cascades}
+          - {case: high-near-shadows, before: 2, after: 2, treatment: near-shadows}
+          - {case: medium-near-shadows, before: 1, after: 1, treatment: near-shadows}
     steps:
       - uses: actions/checkout@v4
         with:
