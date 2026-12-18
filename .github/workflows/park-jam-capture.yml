@@ -2,18 +2,32 @@ name: Park Jam gameplay capture
 # Opt-in native gameplay evidence, not a job on every main or PR push.
 on:
   push:
-    branches: ["gameplay/park-jam"]
+    branches: ["gameplay/park-jam*"]
   workflow_dispatch:
+    inputs:
+      series_comparison:
+        description: Capture take selection before and after instead of the single line
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   capture:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[jam-capture]') || contains(github.event.head_commit.message, '[jam-stills]')
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[jam-capture]') || contains(github.event.head_commit.message, '[jam-stills]') || contains(github.event.head_commit.message, '[jam-takes]')
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    env:
+      SERIES_COMPARISON: ${{ inputs.series_comparison || contains(github.event.head_commit.message, '[jam-takes]') }}
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
+      - name: Check out the original three-attempt mode for matched footage
+        if: env.SERIES_COMPARISON == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: 05cebae947b5fb9c06c4f414ff2a2fa1389f07e1
+          path: original-jam
           persist-credentials: false
       - uses: actions/cache@v4
         id: engine
@@ -36,7 +50,11 @@ jobs:
           SUMMIT_JAM_STILLS: ${{ contains(github.event.head_commit.message, '[jam-stills]') && '1' || '0' }}
         run: |
           export GODOT_BIN="$HOME/godot/godot"
-          xvfb-run -a -s "-screen 0 1024x768x24" bash tools/park-jam-review/capture.sh jam-evidence
+          if [[ "$SERIES_COMPARISON" == true ]]; then
+            xvfb-run -a -s "-screen 0 1024x768x24" bash tools/park-jam-review/capture_takes.sh original-jam/ski_game ski_game jam-evidence
+          else
+            xvfb-run -a -s "-screen 0 1024x768x24" bash tools/park-jam-review/capture.sh jam-evidence
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

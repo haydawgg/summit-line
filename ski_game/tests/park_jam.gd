@@ -152,7 +152,7 @@ func _run() -> void:
 		check(j.landed == [true, lane != 0.0, true], "Incorrect feature attribution for lane %s" % lane)
 		if lane != 0.0:
 			check(j.route == ("long box" if lane > 0.0 else "down rail"), "Wrong fork")
-		check(j.attempts.size() == n, "Not one scorecard per attempt")
+		check(j.takes.size() == n, "Not one scorecard per attempt")
 		if capture_dir != "":
 			check(game.last_replay.save(capture_dir.path_join("jam-%d.replay" % n)) == OK, "Failed to export QA replay")
 		if n == 1:
@@ -173,12 +173,15 @@ func _run() -> void:
 			var actual_best := j.record.duplicate()
 			j.record = [0, 0, 1] # A better imported replay must not become this player's best.
 			if saved != null:
-				game.last_replay = saved
-			pad(JOY_BUTTON_LEFT_STICK)
+				game.start_replay(saved)
+			else:
+				pad(JOY_BUTTON_LEFT_STICK)
 			ride(lane, true)
-			check(j.playback and j.points == row and game.skier.pos == end, "Live and replay diverged")
+			pad(JOY_BUTTON_DPAD_RIGHT)
+			check(j.shown_take().replay == saved, "A similarly numbered imported take selected a local recording")
+			check(j.playback and j.selected == -1 and j.points == row and game.skier.pos == end, "Live and replay diverged")
 			await process_frame
-			check(j.attempts == [row] and j.record == [0, 0, 1]
+			check((j.takes.size() == 1 and j.takes[0].points == row) and j.record == [0, 0, 1]
 					and FileAccess.get_file_as_bytes(Game.SAVE_PATH) == profile_bytes, "Replay modified the series/profile")
 			j.record = actual_best
 		if n < 3:
@@ -189,24 +192,65 @@ func _run() -> void:
 				for i in 240:
 					game._tick(Game.SUBSTEP)
 				pad(JOY_BUTTON_Y)
-				check(game._play == null and j.attempt == 3 and j.attempts.size() == 2,
+				check(game._play == null and j.attempt == 3 and j.takes.size() == 2,
 						"Retry from the middle of a replay lost or consumed a live try")
-	check(j.attempt == 3 and j.attempts.size() == 3 and j.series_winner() >= 0, "Missing final best line")
-	check(j.record == j.attempts[j.series_winner()] and j.record[2] < j.attempts[2][2],
+	check(j.attempt == 3 and j.takes.size() == 3 and j.series_winner() >= 0, "Missing final best line")
+	check(j.record == j.takes[j.series_winner()].points and j.record[2] < j.takes[2].points[2],
 			"Personal best mixed the highest slots from different runs")
 	await process_frame
 	var cf := ConfigFile.new()
 	check(cf.load(Game.SAVE_PATH) == OK and cf.get_value("park_jam", "best_line", []) == j.record
 			and cf.get_value("park_jam", "best_jib", "") == j.record_route, "Jam record did not persist")
 	check(game.best_score == 418 and game.progress.stat_lines() == stats, "Jam polluted non-jam progress")
+	# A normal three-run series: the winner happened first and the last take
+	# missed its fork. Keep both, not a composite or just the last input buffer.
+	var profile_before_review := FileAccess.get_file_as_bytes(Game.SAVE_PATH)
+	var run1: ParkJam.Take = j.takes[0]
+	var run2: ParkJam.Take = j.takes[1]
+	var run3: ParkJam.Take = j.takes[2]
+	check(j.series_winner() == 0 and j.shown_take() == run3
+			and game._replay_candidate() == run3.replay, "Finishing did not initially show the actual last run")
+	pad(JOY_BUTTON_DPAD_RIGHT) # Wrap to the best take.
+	check(j.shown_take() == run1 and run1.reference.is_empty() and run1.route == "long box"
+			and game._replay_candidate() == run1.replay, "Pad could not select the original winning take")
+	var existing := DirAccess.get_files_at(Game.REPLAY_DIR)
+	pad(JOY_BUTTON_X)
+	var copies := 0
+	for path in DirAccess.get_files_at(Game.REPLAY_DIR):
+		if path not in existing:
+			copies += 1
+			var copy := Replay.load_file(Game.REPLAY_DIR.path_join(path))
+			check(copy != null and copy.header == run1.replay.header and copy.length == run1.replay.length
+					and copy.ticks == run1.replay.ticks and copy.events == run1.replay.events
+					and copy.values == run1.replay.values, "X saved a different input stream than the selected winner")
+	check(copies == 1, "Pad save did not create exactly one new copy")
+	key(KEY_LEFT)
+	check(j.shown_take() == run3 and not run3.landed[1], "Left could not revisit the last take")
+	pad(JOY_BUTTON_DPAD_LEFT)
+	check(j.shown_take() == run2 and run2.reference == run1.points and run2.reference_route == "long box"
+			and run2.route == "down rail", "Review mixed routes or used a non-frozen comparison")
+	key(KEY_F6)
+	check(game._play == run2.replay, "F6 ignored the selected middle take")
+	ride(0.0, true)
+	check(j.selected == 1 and j.points == run2.points, "Middle take did not return to its own scorecard")
+	key(KEY_LEFT)
+	pad(JOY_BUTTON_LEFT_STICK)
+	check(game._play == run1.replay, "L3 ignored the selected winner")
+	ride(0.0, true)
+	await process_frame
+	check(j.selected == 0 and j.shown_take() == run1 and j.points == run1.points
+			and game._run_tick == run1.replay.length, "Winning take did not replay to the original terminal tick")
+	check(j.takes.size() == 3 and j.series_winner() == 0 and j.record == run1.points
+			and FileAccess.get_file_as_bytes(Game.SAVE_PATH) == profile_before_review,
+			"Reviewing or saving selected takes changed the series or profile")
 	pad(JOY_BUTTON_Y)
-	check(j.attempt == 1 and j.attempts.is_empty(), "New series didn't reset")
+	check(j.attempt == 1 and j.takes.is_empty() and j.shown_take() == null, "New series kept old takes")
 	key(KEY_R)
 	game._tick(Game.SUBSTEP)
-	check(j.reason == "RUN ENDED" and j.attempts == [[0, 0, 0]], "Reset did not consume one try")
+	check(j.reason == "RUN ENDED" and (j.takes.size() == 1 and j.takes[0].points == [0, 0, 0]), "Reset did not consume one try")
 	key(KEY_F6)
 	game._tick(Game.SUBSTEP)
-	check(j.playback and j.reason == "RUN ENDED" and j.attempts.size() == 1, "Reset replay diverged")
+	check(j.playback and j.reason == "RUN ENDED" and j.takes.size() == 1, "Reset replay diverged")
 	key(KEY_R)
 	hold("upper_back", 1.0)
 	for i in 3000:
@@ -214,7 +258,7 @@ func _run() -> void:
 		if game.state == Game.State.FINISHED:
 			break
 	hold("upper_back", 0.0)
-	check(j.reason == "BAILED" and j.attempts.size() == 2, "Bail did not consume exactly one try")
+	check(j.reason == "BAILED" and j.takes.size() == 2, "Bail did not consume exactly one try")
 	pad(JOY_BUTTON_BACK)
 	check(not j.active and game.state == Game.State.TITLE and game.last_replay == ordinary and game.spawn_switch
 			and game.spawn_i == 3 and game.has_marker and game.marker_pos == marker, "Jam did not restore normal Park")

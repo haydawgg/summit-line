@@ -21,7 +21,31 @@ var reference: Array = [] # Frozen before drop-in, one complete previous line.
 var reference_route := ""
 var record_route := ""
 var record: Array = [] # A real line, never per-feature maxima.
-var attempts: Array = [] # This three-run series only; never extended by a replay.
+## A live Jam holds at most three sealed takes. Scores, comparisons and the
+## input recording travel together; an imported replay is never a series take.
+class Take:
+	var number: int
+	var points: Array[int]
+	var landed: Array[bool]
+	var route: String
+	var reference: Array
+	var reference_route: String
+	var reason: String
+	var replay: Replay
+
+	func _init(j: ParkJam, recording: Replay) -> void:
+		number = j.attempt
+		points = j.points.duplicate()
+		landed = j.landed.duplicate()
+		route = j.route
+		reference = j.reference.duplicate()
+		reference_route = j.reference_route
+		reason = j.reason
+		replay = recording
+
+var takes: Array[Take] = []
+var result: Take # Also set for standalone playback, which is never filed in takes.
+var selected := -1
 var ramps: Array = []
 var rails := {}
 var finish_z := 0.0
@@ -58,7 +82,9 @@ static func total(row: Array) -> int:
 
 
 func new_series() -> void:
-	attempts.clear()
+	takes.clear()
+	result = null
+	selected = -1
 
 
 static func checked_route(value: Variant) -> String:
@@ -69,6 +95,8 @@ func begin(number: int, watch: bool, previous: Variant, previous_route := "") ->
 	active = true
 	attempt = clampi(number, 1, TRIES)
 	playback = watch
+	result = null
+	selected = -1
 	reference = checked_row(previous)
 	reference_route = checked_route(previous_route) if not reference.is_empty() else ""
 	requested_end = false
@@ -128,13 +156,21 @@ func ending(s: Skier, elapsed: float) -> String:
 	return ""
 
 
-func seal(outcome: String, eligible: bool) -> bool:
+func seal(outcome: String, eligible: bool, recording: Replay) -> bool:
 	if reason != "":
 		return false
 	reason = outcome
+	result = Take.new(self, recording)
 	if playback:
+		# Identity, not the run number: a file may say "run 1" while a
+		# completely different local run 1 is in our three-take series.
+		for i in takes.size():
+			if recording != null and takes[i].replay == recording:
+				selected = i
+				break
 		return false
-	attempts.append(points.duplicate())
+	takes.append(result)
+	selected = takes.size() - 1
 	if eligible and (record.is_empty() or total(points) > total(record)):
 		record = points.duplicate()
 		record_route = route
@@ -144,7 +180,19 @@ func seal(outcome: String, eligible: bool) -> bool:
 
 func series_winner() -> int:
 	var best := -1
-	for i in attempts.size():
-		if best < 0 or total(attempts[i]) > total(attempts[best]):
+	for i in takes.size():
+		if best < 0 or total(takes[i].points) > total(takes[best].points):
 			best = i
 	return best
+
+
+## Switching cards never starts a run or changes the winning line.
+func step_selection(direction: int) -> bool:
+	if result == null or selected < 0 or takes.size() < 2:
+		return false
+	selected = wrapi(selected + direction, 0, takes.size())
+	return true
+
+
+func shown_take() -> Take:
+	return takes[selected] if selected >= 0 else result

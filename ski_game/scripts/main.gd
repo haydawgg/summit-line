@@ -384,6 +384,7 @@ func _setup_input() -> void:
 	_action("marker", [KEY_T], [JOY_BUTTON_X])
 	_action("jump_session", [KEY_J], [JOY_BUTTON_X])
 	_action("park_jam", [KEY_K], [JOY_BUTTON_DPAD_DOWN])
+	_action("jam_save_take", [], [JOY_BUTTON_X])
 	_action("jump_back", [KEY_ESCAPE], [JOY_BUTTON_B])
 	_action("spawn_slower", [KEY_BRACKETLEFT], [JOY_BUTTON_DPAD_LEFT])
 	_action("spawn_faster", [KEY_BRACKETRIGHT], [JOY_BUTTON_DPAD_RIGHT])
@@ -768,9 +769,9 @@ func _retry_line(jump_index := -1) -> void:
 
 
 func _start_jam(new_series: bool) -> void:
-	if new_series or jam.attempts.size() >= ParkJam.TRIES:
+	if new_series or jam.takes.size() >= ParkJam.TRIES:
 		jam.new_series()
-	_reset_run(0.0, -1, false, jam.attempts.size() + 1)
+	_reset_run(0.0, -1, false, jam.takes.size() + 1)
 	_start_countdown()
 	_go()
 	cam.snap()
@@ -1217,6 +1218,8 @@ func _replay_candidate() -> Replay:
 		return _play
 	if state == State.COUNTDOWN:
 		return null
+	if jam.active and state == State.FINISHED and jam.shown_take() != null:
+		return jam.shown_take().replay
 	if _reviewed_practice != null:
 		return _reviewed_practice
 	return _rec if _rec != null else last_replay
@@ -1866,6 +1869,19 @@ func _unhandled_input(event: InputEvent) -> void:
 	if jumps.picking:
 		_jump_menu(event)
 		return
+	if jam.active and state == State.FINISHED and not paused:
+		var direction := 0
+		if event.is_action_pressed("upper_left") or event.is_action_pressed("spawn_slower"):
+			direction = -1
+		elif event.is_action_pressed("upper_right") or event.is_action_pressed("spawn_faster"):
+			direction = 1
+		if direction != 0:
+			if jam.step_selection(direction):
+				jam_card.queue_redraw()
+			return
+		if event.is_action_pressed("jam_save_take"):
+			save_replay_copy()
+			return
 	if event.is_action_pressed("park_jam") and state == State.TITLE and mode == Mode.PARK:
 		_start_jam(true)
 		return
@@ -2149,7 +2165,7 @@ func _race_logic(delta: float, previous: Vector3) -> void:
 		if state == State.RACE:
 			var why := jam.ending(skier, race_time)
 			if why != "":
-				if jam.seal(why, _play == null and not autopilot):
+				if jam.seal(why, _play == null and not autopilot, _play if _play != null else _rec):
 					# Write just this record, not full Park scores, stats or replay slots.
 					var changes := ConfigFile.new()
 					changes.set_value("park_jam", "best_line", jam.record.duplicate())

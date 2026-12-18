@@ -51,36 +51,57 @@ func _draw() -> void:
 		var action := "R / Y   Back to the live Jam" if jam.playback else "Best single line wins   ·   R / Y ends this run"
 		_label(pos + Vector2(20, 90), action, 16, DIM, false)
 		return
-	var view := get_viewport_rect().size
-	pos = Vector2((view.x - 580.0) / 2.0, (view.y - 448.0) / 2.0)
-	draw_rect(Rect2(pos, Vector2(580, 448)), INK)
-	draw_rect(Rect2(pos, Vector2(580, 5)), ICE)
-	_label(pos + Vector2(28, 43), tag, 22, ICE)
-	_label(pos + Vector2(28, 87), Hud.fmt_int(ParkJam.total(jam.points)) + " PTS", 38)
-	_label(pos + Vector2(304, 82), jam.reason, 20, SUN)
-	_label(pos + Vector2(28, 129), "FEATURE", 17, DIM)
-	_label(pos + Vector2(265, 129), "THIS RUN", 17, DIM)
-	_label(pos + Vector2(405, 129), "PRIOR BEST", 17, DIM)
+	var take := jam.shown_take()
+	if take == null:
+		return
+	_draw_scorecard(take)
+
+
+func _draw_scorecard(take: ParkJam.Take) -> void:
+	var pos := (get_viewport_rect().size - Vector2(622, 474)) * 0.5
+	var local := jam.selected >= 0
+	var winner := jam.series_winner() if local else -1
+	draw_rect(Rect2(pos, Vector2(622, 474)), INK)
+	draw_rect(Rect2(pos, Vector2(622, 5)), ICE)
+	var heading := "PARK JAM  /  RUN %d OF 3" % take.number
+	if jam.playback and take.replay == jam.result.replay:
+		heading = "REPLAY  /  " + heading
+	_label(pos + Vector2(26, 40), heading, 21, ICE)
+	_label(pos + Vector2(26, 84), Hud.fmt_int(ParkJam.total(take.points)) + " PTS", 37)
+	_label(pos + Vector2(340, 81), take.reason, 20, SUN)
+	_label(pos + Vector2(26, 120), "FEATURE", 17, DIM)
+	_label(pos + Vector2(277, 120), "THIS RUN", 17, DIM)
+	_label(pos + Vector2(423, 120), "PRIOR BEST", 17, DIM)
 	for i in 3:
-		var y := 167 + i * 41
-		draw_line(pos + Vector2(28, y - 28), pos + Vector2(549, y - 28), Color("354b5f"))
-		var name: String = jam.route.to_upper() if i == 1 and jam.route != "" else ParkJam.LABELS[i]
-		_label(pos + Vector2(28, y), name, 22)
-		_label(pos + Vector2(265, y), str(jam.points[i]) if jam.landed[i] else "0  ·  MISS", 20, Color.WHITE if jam.landed[i] else DIM)
-		var prior := "—" if jam.reference.is_empty() else str(jam.reference[i])
-		if i == 1 and jam.reference_route != "" and jam.reference_route != jam.route:
-			prior += "  ·  " + ("BOX" if jam.reference_route == "long box" else "RAIL")
-		_label(pos + Vector2(405, y), prior, 20, DIM)
-	var winner := jam.series_winner()
-	var line := "One line counts. Missed features earn zero."
-	if not jam.playback and winner >= 0:
-		line = "SERIES BEST:  RUN %d   ·   %s PTS" % [winner + 1, Hud.fmt_int(ParkJam.total(jam.attempts[winner]))]
-	_label(pos + Vector2(28, 294), line, 21, SUN)
-	if not jam.playback and jam.attempts.size() > 1:
-		var totals: Array[String] = []
-		for i in jam.attempts.size():
-			totals.append("R%d  %s" % [i + 1, Hud.fmt_int(ParkJam.total(jam.attempts[i]))])
-		_label(pos + Vector2(28, 327), "     /     ".join(totals), 17, DIM)
-	var again := "NEXT ATTEMPT" if jam.attempts.size() in [1, 2] else "NEW JAM"
-	_label(pos + Vector2(28, 376), "R / Y   " + again, 24, ICE)
-	_label(pos + Vector2(28, 414), "F6 / L3   Replay      F5   Save      Backspace / Back   Title", 18, DIM, false)
+		var y := 156 + i * 37
+		draw_line(pos + Vector2(26, y - 25), pos + Vector2(596, y - 25), Color("354b5f"))
+		var feature: String = take.route.to_upper() if i == 1 and take.route != "" else ParkJam.LABELS[i]
+		_label(pos + Vector2(26, y), feature, 21)
+		_label(pos + Vector2(277, y), str(take.points[i]) if take.landed[i] else "0  ·  MISS", 20, Color.WHITE if take.landed[i] else DIM)
+		var prior := "—" if take.reference.is_empty() else str(take.reference[i])
+		if i == 1 and take.reference_route != "" and take.reference_route != take.route:
+			prior += "  ·  " + ("BOX" if take.reference_route == "long box" else "RAIL")
+		_label(pos + Vector2(423, y), prior, 20, DIM)
+	if local:
+		_label(pos + Vector2(26, 266), "SERIES TAKES", 17, DIM)
+		if jam.takes.size() > 1:
+			_label(pos + Vector2(239, 266), "←  →  /  D-PAD   SELECT A RUN", 16, DIM)
+		for i in ParkJam.TRIES:
+			var start := pos + Vector2(26 + i * 192, 278)
+			var cell := Rect2(start, Vector2(183, 58))
+			var current := i == jam.selected
+			draw_rect(cell, Color("244653") if current else Color("192e42"))
+			if current:
+				draw_rect(cell, ICE, false, 2.0)
+			_label(start + Vector2(10, 22), "RUN %d" % (i + 1), 15, ICE if current else DIM)
+			if i == winner:
+				_label(start + Vector2(116, 22), "BEST", 15, SUN)
+			var value := Hud.fmt_int(ParkJam.total(jam.takes[i].points)) + " pts" if i < jam.takes.size() else "Not skied"
+			_label(start + Vector2(10, 47), value, 19, Color.WHITE if i < jam.takes.size() else DIM)
+	else:
+		_label(pos + Vector2(26, 290), "RECORDED LINE", 19, ICE)
+		_label(pos + Vector2(26, 321), "Watching a replay does not use a try or replace your best.", 18, DIM, false)
+	var again := "NEXT ATTEMPT" if jam.takes.size() in [1, 2] else "NEW JAM"
+	_label(pos + Vector2(26, 376), "R / Y   " + again, 24, ICE)
+	_label(pos + Vector2(26, 416), "F6 / L3   Watch run %d      F5 / X   Save run %d" % [take.number, take.number], 20)
+	_label(pos + Vector2(26, 451), "Backspace / Back   Return to title", 17, DIM, false)
