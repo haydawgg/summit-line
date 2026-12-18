@@ -230,6 +230,18 @@ func _run() -> void:
 	check(j.shown_take() == run2 and run2.reference == run1.points and run2.reference_route == "long box"
 			and run2.route == "down rail", "Review mixed routes or used a non-frozen comparison")
 	key(KEY_F6)
+	for i in 240:
+		game._tick(Game.SUBSTEP)
+	pad(JOY_BUTTON_X)
+	check(game.state == Game.State.FINISHED and game._play == null and j.shown_take() == run2
+			and j.points == run2.points and j.takes.size() == 3, "Stopping a take on the pad lost the scorecards")
+	key(KEY_F6)
+	for i in 120:
+		game._tick(Game.SUBSTEP)
+	key(KEY_F6)
+	check(game.state == Game.State.FINISHED and j.shown_take() == run2 and game._play == null,
+			"Keyboard stop left the series or manufactured a result")
+	key(KEY_F6)
 	check(game._play == run2.replay, "F6 ignored the selected middle take")
 	ride(0.0, true)
 	check(j.selected == 1 and j.points == run2.points, "Middle take did not return to its own scorecard")

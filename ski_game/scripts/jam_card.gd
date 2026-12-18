@@ -48,7 +48,9 @@ func _draw() -> void:
 		_label(pos + Vector2(20, 29), tag, 19, ICE)
 		var cues := ["01   M KICKER  ·  Stay central", "02   BOX LEFT  /  RAIL RIGHT", "03   L KICKER  ·  Back to centre"]
 		_label(pos + Vector2(20, 63), cues[clampi(stage, 0, 2)], 22)
-		var action := "R / Y   Back to the live Jam" if jam.playback else "Best single line wins   ·   R / Y ends this run"
+		var action := "Best single line wins   ·   R / Y ends this run"
+		if jam.playback:
+			action = "F6 / X   Back to scorecards" if jam.selected >= 0 else "R / Y   Back to the live Jam"
 		_label(pos + Vector2(20, 90), action, 16, DIM, false)
 		return
 	var take := jam.shown_take()

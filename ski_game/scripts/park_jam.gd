@@ -91,12 +91,18 @@ static func checked_route(value: Variant) -> String:
 	return str(value) if value in ["long box", "down rail"] else ""
 
 
-func begin(number: int, watch: bool, previous: Variant, previous_route := "") -> void:
+func begin(number: int, watch: bool, previous: Variant, previous_route := "", recording: Replay = null) -> void:
 	active = true
 	attempt = clampi(number, 1, TRIES)
 	playback = watch
 	result = null
 	selected = -1
+	if watch and recording != null:
+		# Use object identity, not a run number shared with an imported file.
+		for i in takes.size():
+			if takes[i].replay == recording:
+				selected = i
+				break
 	reference = checked_row(previous)
 	reference_route = checked_route(previous_route) if not reference.is_empty() else ""
 	requested_end = false
@@ -128,7 +134,7 @@ func touchdown(j: Dictionary, s: Skier, tick: int) -> void:
 
 ## A report arriving later (or a butter on the deck) is not the jump.
 ## Either rail resolves the same middle slot only after a landed exit.
-func credit(info: Dictionary, result: Dictionary, tick: int) -> bool:
+func credit(info: Dictionary, trick: Dictionary, tick: int) -> bool:
 	if not active or reason != "" or info.kind != "air":
 		return false
 	var slot := _air_slot if _air_tick == tick else -1
@@ -138,7 +144,7 @@ func credit(info: Dictionary, result: Dictionary, tick: int) -> bool:
 	if slot < 0 or landed[slot]:
 		return false
 	landed[slot] = true
-	points[slot] = int(result.points) if String(result.name) != "" else 0
+	points[slot] = int(trick.points) if String(trick.name) != "" else 0
 	if slot == 1:
 		route = rails[id]
 	return true
@@ -162,12 +168,6 @@ func seal(outcome: String, eligible: bool, recording: Replay) -> bool:
 	reason = outcome
 	result = Take.new(self, recording)
 	if playback:
-		# Identity, not the run number: a file may say "run 1" while a
-		# completely different local run 1 is in our three-take series.
-		for i in takes.size():
-			if recording != null and takes[i].replay == recording:
-				selected = i
-				break
 		return false
 	takes.append(result)
 	selected = takes.size() - 1
@@ -196,3 +196,15 @@ func step_selection(direction: int) -> bool:
 
 func shown_take() -> Take:
 	return takes[selected] if selected >= 0 else result
+
+
+## Stop a local replay without judging the half-watched run or losing the series.
+func return_to_selected() -> bool:
+	if not playback or selected < 0:
+		return false
+	result = takes[selected]
+	points = result.points.duplicate()
+	landed = result.landed.duplicate()
+	route = result.route
+	reason = result.reason
+	return true

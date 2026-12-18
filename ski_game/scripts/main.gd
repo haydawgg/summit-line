@@ -384,7 +384,7 @@ func _setup_input() -> void:
 	_action("marker", [KEY_T], [JOY_BUTTON_X])
 	_action("jump_session", [KEY_J], [JOY_BUTTON_X])
 	_action("park_jam", [KEY_K], [JOY_BUTTON_DPAD_DOWN])
-	_action("jam_save_take", [], [JOY_BUTTON_X])
+	_action("jam_take_action", [], [JOY_BUTTON_X])
 	_action("jump_back", [KEY_ESCAPE], [JOY_BUTTON_B])
 	_action("spawn_slower", [KEY_BRACKETLEFT], [JOY_BUTTON_DPAD_LEFT])
 	_action("spawn_faster", [KEY_BRACKETRIGHT], [JOY_BUTTON_DPAD_RIGHT])
@@ -836,6 +836,12 @@ func _reset_run(line_end_z := 0.0, jump_index := -1, keep_marker := false, jam_n
 ## F6, L3 on a practice result, and the pause menu all watch the same run.
 func _watch_replay() -> void:
 	if _play != null:
+		if jam.active and jam.return_to_selected():
+			_set_paused(false)
+			cam.make_current()
+			score = ParkJam.total(jam.points)
+			_finish(true)
+			return
 		_reset_run()
 		_enter_title()
 		return
@@ -1269,7 +1275,7 @@ func _begin_playback(r: Replay) -> void:
 	_reset_run(float(h.get("first_line_end_z", 0.0)), int(h.get("jump_session", -1)), true,
 			clampi(int(h.get("jam_attempt", 0)), 0, ParkJam.TRIES))
 	if jam.active:
-		jam.begin(jam.attempt, true, h.get("jam_reference", []), ParkJam.checked_route(h.get("jam_reference_route", "")))
+		jam.begin(jam.attempt, true, h.get("jam_reference", []), ParkJam.checked_route(h.get("jam_reference_route", "")), r)
 	# These are working state for recorded respawns, markers and view options,
 	# never defaults for the next player-controlled run.
 	_replay_setup = {"speed": spawn_i, "switch": spawn_switch, "marker": has_marker,
@@ -1393,7 +1399,7 @@ func _prune_replays(keep := MAX_SAVED_REPLAYS) -> void:
 		DirAccess.remove_absolute(copies[i][2])
 
 
-func _finish() -> void:
+func _finish(return_to_jam_card := false) -> void:
 	state = State.FINISHED
 	skier.controls = false
 	skier.auto_brake = true
@@ -1419,7 +1425,8 @@ func _finish() -> void:
 		hud.show_finish(race_time, penalty, bonus, final_t, prev_best, record, gates_passed,
 				course.gates.size(), top_speed, pace, improved, _play != null)
 	else:
-		_bank_combo()
+		if not return_to_jam_card:
+			_bank_combo()
 		if _practice:
 			# End on the exact terminal input tick, not after the player has
 			# spent time looking at the results. Never update full-run records.
@@ -1434,7 +1441,7 @@ func _finish() -> void:
 				jump_card.reveal(hud.hints_enabled)
 			else:
 				hud.show_park_finish(score, 0, false, best_trick, best_trick_pts, skier.is_crashed)
-			if not skier.is_crashed and (not jumps.active or jumps.outcome == "CLEAN"):
+			if not return_to_jam_card and not skier.is_crashed and (not jumps.active or jumps.outcome == "CLEAN"):
 				sfx.play("finish", -3.0)
 			orbit_t = 2.0
 			return
@@ -1869,6 +1876,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if jumps.picking:
 		_jump_menu(event)
 		return
+	if jam.active and _play != null and jam.selected >= 0 and not paused and event.is_action_pressed("jam_take_action"):
+		_watch_replay() # X while watching: return to the series, not to the title.
+		return
 	if jam.active and state == State.FINISHED and not paused:
 		var direction := 0
 		if event.is_action_pressed("upper_left") or event.is_action_pressed("spawn_slower"):
@@ -1879,7 +1889,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			if jam.step_selection(direction):
 				jam_card.queue_redraw()
 			return
-		if event.is_action_pressed("jam_save_take"):
+		if event.is_action_pressed("jam_take_action"):
 			save_replay_copy()
 			return
 	if event.is_action_pressed("park_jam") and state == State.TITLE and mode == Mode.PARK:
