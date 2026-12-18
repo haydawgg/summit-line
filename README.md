@@ -69,7 +69,7 @@ With live hints enabled (H / R3), the panel shows rail balance, grab timing, and
 
 Start with A or Start on any connected controller. If the active controller disconnects mid-run, the game pauses and cancels a charged pop. Press Start on a replacement controller or Esc on the keyboard to resume.
 
-Pop from a rail to hop or wind up a switch-up. Qualifying grabs into, over and out of the slide count as one line when you land; a straight hop no longer earns a switch-up. Rails ring and boxes thrum, and the scrape roughens toward the leaning side as you lose balance.
+On a rail or box, tap **X / B** once to switch up. A quick press still registers between rendered frames; holding the button does not repeat it. Pop from a rail to hop or wind up a switch-up. Qualifying grabs into, over and out of the slide count as one line when you land; a straight hop no longer earns a switch-up. Rails ring and boxes thrum, and the scrape roughens toward the leaning side as you lose balance.
 
 ## Racing your own pace
 
@@ -87,7 +87,9 @@ Press **R / Y** to retry, **F6 / L3** on the results to watch the attempt, or **
 
 ## Jump Sessions
 
-From the Park title, press **J / X** to pick a jump. Use the **arrow keys or D-pad left/right** to preview the takeoff and end of the deck on the S, M, L and XL kickers. **Space / A** starts a 32 m run-in; **Esc / B** cancels. No steering or landing correction is added. To pop, charge **after** dropping in, then release at the blue line.
+From the Park title, press **J / X** to pick a jump. Use the **arrow keys or D-pad left/right** to preview the takeoff and end of the deck on the S, M, L and XL kickers. **Space / A** starts a 32 m run-in; **Esc / B** cancels. No steering or landing correction is added. The preview pulls back in narrow windows so you can see both takeoff and deck end.
+
+To pop from the short practice run-in, charge **after** dropping in, then release at the blue line. Park and First Line give you a longer run-in to the same S jump. If you stay tucked, follow the earlier release cue before the blue line, or ease out of the tuck. The cue is advice; it doesn't change the landing physics.
 
 Each size has three goals: clear the deck with a clean landing, land a recognized grab (hold at least 0.25 s), and land a recognized 180° or larger spin or a flip. You can earn them on separate clean attempts. The result shows your pop timing, airtime, landing errors and a tip when hints are on. Best clean score and goals are saved.
 
@@ -123,7 +125,7 @@ sh tools/run-tests.sh                 # all suites
 sh tools/run-tests.sh regression menus_settings   # just these
 ```
 
-It imports the project and runs each suite in a throwaway user-data folder, so your saves are never touched. Set `GODOT_BIN` to the Godot 4.8 executable if it isn't `godot` on your PATH, and `SUITE_TIMEOUT` (seconds, default 900) for slow machines. GitHub Actions runs the same script on every pull request and push to `main` (`.github/workflows/tests.yml`). Pushing a `v*` tag builds Windows and Linux zips and attaches them to a GitHub Release (`.github/workflows/release.yml`); running that workflow by hand only produces downloadable artifacts.
+The full run smoke-tests the player launcher in Park, starts Race, and then runs the test suites. It uses throwaway user data, so your saves are never touched. Set `GODOT_BIN` to the Godot 4.8 executable if it isn't `godot` on your PATH, and `SUITE_TIMEOUT` (seconds, default 900) for slow machines. GitHub Actions runs the same script on every pull request and push to `main` (`.github/workflows/tests.yml`). Pushing a `v*` tag builds Windows and Linux zips and attaches them to a GitHub Release (`.github/workflows/release.yml`); running that workflow by hand only produces downloadable artifacts.
 
 A single suite can also be run directly after import, for example `engine/Godot_v4.8-stable_win64_console.exe --headless --path ski_game --script res://tests/regression.gd`.
 

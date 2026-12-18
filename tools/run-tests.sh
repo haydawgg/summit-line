@@ -27,10 +27,37 @@ trap 'rm -rf "$scratch"' EXIT INT TERM
 export XDG_DATA_HOME="$scratch/data" XDG_CONFIG_HOME="$scratch/config" HOME="$scratch/home"
 mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME"
 
-printf '%s\n' "Importing project..."
-if ! "$godot_bin" --headless --path "$project" --import >"$scratch/import.log" 2>&1; then
-    cat "$scratch/import.log" >&2
-    exit 2
+# Headless suites instantiate parts of the game manually; a player launches the
+# project scene. On a fresh CI checkout, also cover the launcher's import and
+# script check. Godot can return zero even if a script failed to load.
+smoke_world() {
+    mode=$1
+    shift
+    log="$scratch/launch-$mode.log"
+    p="$scratch/launch-$mode"
+    mkdir -p "$p/home" "$p/data" "$p/config" "$p/cache" || return 1
+    if HOME="$p/home" XDG_DATA_HOME="$p/data" XDG_CONFIG_HOME="$p/config" XDG_CACHE_HOME="$p/cache" \
+            timeout "$suite_timeout" "$@" --headless --fixed-fps 60 --quit-after 8 -- --autoplay "--$mode" >"$log" 2>&1 \
+            && ! grep -Eq 'SCRIPT ERROR|^ERROR:' "$log" \
+            && grep -Fq "world ($mode) built" "$log"; then
+        printf 'PASS  %s launch\n' "$mode"
+    else
+        printf 'FAIL  %s launch\n' "$mode" >&2
+        cat "$log" >&2
+        return 1
+    fi
+}
+
+if [ "$#" -eq 0 ]; then
+    export GODOT_BIN="$godot_bin"
+    smoke_world park "$root/play-summit-line.sh" || exit 2
+    smoke_world race "$godot_bin" --path "$project" || exit 2
+else
+    printf '%s\n' "Importing project..."
+    if ! "$godot_bin" --headless --path "$project" --import >"$scratch/import.log" 2>&1; then
+        cat "$scratch/import.log" >&2
+        exit 2
+    fi
 fi
 
 if [ "$#" -gt 0 ]; then
