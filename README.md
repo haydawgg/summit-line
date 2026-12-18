@@ -77,6 +77,8 @@ Start with A or Start on any connected controller. If the active controller disc
 
 On a rail or box, tap **X / B** once to switch up. A quick press still registers between rendered frames; holding the button does not repeat it. Pop from a rail to hop or wind up a switch-up. Qualifying grabs into, over and out of the slide count as one line when you land; a straight hop no longer earns a switch-up. Rails ring and boxes thrum, and the scrape roughens toward the leaning side as you lose balance.
 
+**Box-to-rail transfer.** Take the long-box side of the middle Park fork (also in Park Jam). Charge Space / LT while sliding; in the gold-marked stretch, hold **D / left stick right** and release Pop. That pushes across to the offset rail; it doesn't pull you onto it. Straight pops and ride-offs still work. After a sketchy touchdown, steer lightly to save your line. The speed and combo penalties still apply.
+
 ## Racing your own pace
 
 Choose **Giant Slalom** with Tab or LB / RB. Press **Space / A** to race. The top-left card counts down to the next red or blue gate. With hints on (**H / R3**), the dot shows where your current heading would cross its plane. Keep it between the two posts. An amber dot is outside; it won't steer for you.

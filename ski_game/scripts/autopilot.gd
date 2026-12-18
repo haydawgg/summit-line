@@ -143,8 +143,10 @@ func step() -> void:
 			game.skier.in_ry = float(game.auto_trick.get("flip", "0"))
 		if popv > 0.0 and dist < 7.0 and dist > game.auto_pop_dist:
 			game.skier.in_pop = popv
-	# rails that need an ollie onto them
+	# Rails that need a direct ollie; the offset transfer isn't a ride-on lane.
 	for r in game.terrain.rails:
+		if r.has("transfer_from"):
+			continue
 		var a: Vector3 = r.a
 		if r.kind == "rail" and absf(a.x - game.terrain.center_x(a.z) - game.auto_lane) < 2.0:
 			var dz := a.z - game.skier.pos.z

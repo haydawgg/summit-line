@@ -19,6 +19,7 @@ var _pole_red: StandardMaterial3D
 var _pole_blue: StandardMaterial3D
 var _sign_font: SystemFont
 var _first_line: Node3D
+var _transfer_line: Node3D
 var _first_line_boards: Array[Transform3D] = []
 var _models := preload("res://scripts/course_models.gd").new()
 
@@ -364,7 +365,7 @@ func _corridor(mask: Texture2D, color: Color, a: Vector3, b: Vector3, width: flo
 # stays open. The headline identifies the feature; the second line tells
 # you what to prepare for. Neither reading depends on colour.
 func _approach_board(z: float, d: float, clearance: float, title: String, detail: String,
-		accent: Color) -> Transform3D:
+		accent: Color, parent: Node = self) -> Transform3D:
 	var side := -1.0 if d < -0.1 else 1.0
 	var ground := terrain.course_point(z, d + side * clearance)
 	var frame := Transform3D(_frame(z) * Basis(Vector3.UP, PI), ground + Vector3.UP * 1.55)
@@ -376,7 +377,7 @@ func _approach_board(z: float, d: float, clearance: float, title: String, detail
 		label.pixel_size = minf(label.pixel_size, 2.06 / maxf(width, 1.0))
 		label.transform = frame.translated_local(Vector3(0, 0.21 if label == heading else -0.39, 0.055))
 		label.visibility_range_end = 115.0
-		add_child(label)
+		parent.add_child(label)
 	return frame
 
 
@@ -411,8 +412,8 @@ func _build_park() -> void:
 				String(f.size), "%d m DECK" % int(f.t), jump))
 
 	for r in terrain.rails:
-		if r.has("prev"):
-			continue  # The second half of a kink has no separate mount.
+		if r.has("prev") or r.has("transfer_from"):
+			continue  # No independent approach for a kink tail or a transfer.
 		var a: Vector3 = r.a
 		var b: Vector3 = r.b
 		var box: bool = r.kind == "box"
@@ -445,7 +446,39 @@ func _build_rails() -> void:
 		var feature := MeshInstance3D.new()
 		feature.mesh = _models.feature(r, terrain)
 		feature.transform = Transform3D(Basis(Vector3.UP.cross(axis), Vector3.UP, axis), a)
-		add_child(feature)
+		if r.has("transfer_from"):
+			_build_transfer(r, feature)
+		else:
+			add_child(feature)
+
+
+func _build_transfer(r: Dictionary, rail: MeshInstance3D) -> void:
+	_transfer_line = Node3D.new()
+	_transfer_line.name = "BoxTransfer"
+	add_child(_transfer_line)
+	_transfer_line.add_child(rail)
+	var box := terrain.rails[int(r.transfer_from)]
+	var a: Vector3 = box.a
+	var b: Vector3 = box.b
+	var z := a.z - 9.0
+	var gold := Color(1.0, 0.77, 0.23)
+	var sign_frame := _approach_board(z, a.x - terrain.center_x(z), 2.4,
+			"TRANSFER", "POP RIGHT AT GOLD", gold, _transfer_line)
+	var board := MeshInstance3D.new()
+	board.mesh = _models.board(gold)
+	board.transform = sign_frame
+	_transfer_line.add_child(board)
+	# Gold dashes just beside the box, not on the original ride-on lane.
+	var side := (b - a).cross(Vector3.UP).normalized() * 0.82
+	var start := a.lerp(b, Skier.TRANSFER_WINDOW_START) + side
+	var end := a.lerp(b, Skier.TRANSFER_WINDOW_END) + side
+	_corridor(_edge_mask(3, 12), gold, terrain.point(start.x, start.z),
+			terrain.point(end.x, end.z), 0.6, _transfer_line)
+
+
+func set_transfer_visible(on: bool) -> void:
+	if _transfer_line != null:
+		_transfer_line.visible = on
 
 
 # ----------------------------------------------------- first line practice --

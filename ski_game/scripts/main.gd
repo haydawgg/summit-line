@@ -798,6 +798,7 @@ func _reset_run(line_end_z := 0.0, jump_index := -1, keep_marker := false, jam_n
 	skier.assist = assist
 	hud.set_assist(ASSIST_NAMES[assist])
 	skier.physics_revision = Skier.PHYSICS_REVISION
+	course.set_transfer_visible(true)
 	skier.legacy_brake = false
 	_accumulator = 0.0
 	race_time = 0.0
@@ -1288,6 +1289,7 @@ func _begin_playback(r: Replay) -> void:
 	hud.set_jumps(jump_log)
 	# Files from before the speed-check update omit the physics revision.
 	skier.physics_revision = int(h.get("physics", 1))
+	course.set_transfer_visible(skier.physics_revision >= Skier.SKI_FLOW_REVISION)
 	skier.legacy_brake = skier.physics_revision < 2
 	# Recordings from before the scoring revision keep their original scores.
 	scoring_revision = int(h.get("scoring", 1))
@@ -1492,6 +1494,8 @@ func _clear_lane(z: float) -> float:
 	for d in RESPAWN_LANES:
 		var clear := true
 		for r in terrain.rails:
+			if r.has("transfer_from") and skier.physics_revision < Skier.SKI_FLOW_REVISION:
+				continue
 			var off: float = r.a.x - terrain.center_x(r.a.z)
 			if absf(off - d) < float(r.half_w) + RESPAWN_RAIL_GAP \
 					and float(r.b.z) > z - 3.0 and float(r.a.z) < z + RESPAWN_RUN_IN:

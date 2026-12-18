@@ -27,7 +27,8 @@ signal rail_switchup(count: int)
 enum St { GROUND, AIR, RAIL, RAGDOLL }
 
 const SnowWake := preload("res://scripts/snow_wake.gd")
-const PHYSICS_REVISION := 4
+const SKI_FLOW_REVISION := 5
+const PHYSICS_REVISION := SKI_FLOW_REVISION
 const BUTTER_MIN_SPEED := 3.0  # m/s average over the butter
 const G := 9.81
 const MASS := 80.0
@@ -65,6 +66,12 @@ const RAIL_MAX_ENTRY := 62.0  # degrees off the rail line before it catches an e
 const RAIL_GRADE_SKETCH := 30.0  # entry angle (deg) above which a mount is sketchy
 const RAIL_BALANCE_LIMIT := 0.6
 const RAIL_SWITCHUP_CD := 0.35   # seconds between deliberate switch-up taps
+const TRANSFER_WINDOW_START := 0.58
+const TRANSFER_WINDOW_END := 0.95
+const TRANSFER_STICK := 0.64
+const TRANSFER_CHARGE := 0.48
+const TRANSFER_PUSH := 3.1       # m/s across the box; no air steering or homing
+const SKETCH_STEER_START := 0.26  # limited edges at contact, full control at recovery
 # Wind-up release timing: hold the spin stick to coil the upper body, let go to
 # fire it. A charge released while still on the snow leaks away; leaving the
 # snow still coiled starts the spin already twisted off line.
@@ -225,6 +232,7 @@ var _previous_focus := Vector3.ZERO
 var render_focus := Vector3.ZERO
 var _air_weight := 0.0
 var _grab_weight := 0.0
+var _grab_handoff := false
 var _pose_grab := ""
 var _pose_side := 0
 # Visual-only animation drivers (advanced on the fixed clock in _advance_pose).
@@ -270,7 +278,8 @@ var _coil_fired := false  # current wind-up has been released
 var _coil_fire_z := NAN   # world z where the coil was released
 var _pump := 0.0          # stored leg compression, released as speed when extending
 var _pump_armed := false  # loaded while tucked, ready to extend
-var _stagger := 0.0       # seconds of lost control after a sketchy landing
+var _stagger := 0.0       # seconds of recovery after a sketchy landing
+var _stagger_duration := 0.0
 var _tweak := 0.0        # how far a held grab has been pulled into its tweak
 # Pose-only phase blends: ease coil release into extension, impact into
 # absorption, and rail-mount jolt into balance so phase hand-offs never pop.
@@ -447,8 +456,13 @@ func _read_inputs(dt: float) -> void:
 		_br = 1.0
 	_stagger = maxf(0.0, _stagger - dt)
 	if _stagger > 0.0:
-		# Recovering from a sketchy landing: the body is busy staying upright.
-		_lx = 0.0
+		# An edge can help catch the slide, but tricks/tuck/pop still have
+		# to wait. Let effective steering recover smoothly over the stumble.
+		if physics_revision >= SKI_FLOW_REVISION and grounded:
+			var recovered := 1.0 - _stagger / maxf(_stagger_duration, dt)
+			_lx *= lerpf(SKETCH_STEER_START, 1.0, smoothstep(0.0, 1.0, recovered))
+		else:
+			_lx = 0.0
 		_ly = 0.0
 		_rx = 0.0
 		_ry = 0.0
@@ -513,6 +527,11 @@ func _do_pop(c: float) -> void:
 			_takeoff()
 		St.RAIL:
 			vel += Vector3.UP * imp * 0.9
+			# A deliberate side push at the marked box exit changes only
+			# launch velocity. The new rail still requires an actual catch.
+			if c >= TRANSFER_CHARGE and _lx >= TRANSFER_STICK and transfer_window():
+				vel += _rail_dir.cross(Vector3.UP).normalized() * TRANSFER_PUSH
+				_pending_rail["transfer_target"] = rails[rail_i].transfer_to
 			_leave_rail(true)
 		St.AIR:
 			if _since_ground < COYOTE:
@@ -1029,6 +1048,7 @@ func _land(h: float) -> void:
 	# briefly takes control away while the rider fights to stay upright.
 	var t_sk := clampf((sketch - CLEAN_MAX) / (1.0 - CLEAN_MAX), 0.0, 1.0)
 	_stagger = 0.0 if clean else 0.28 + 0.32 * t_sk
+	_stagger_duration = _stagger
 	# A near miss: arms windmill and the body wobbles while it recovers.
 	_sketch = clampf((sketch - 0.4) / 0.5, 0.0, 1.0)
 	_sketch_t = 0.0
@@ -1080,9 +1100,21 @@ func _land(h: float) -> void:
 
 # ------------------------------------------------------------------ rails --
 
+func has_box_transfer() -> bool:
+	return physics_revision >= SKI_FLOW_REVISION and on_rail and rail_speed > 3.0 \
+			and rails[rail_i].has("transfer_to")
+
+
+func transfer_window() -> bool:
+	return has_box_transfer() and rail_t >= TRANSFER_WINDOW_START and rail_t <= TRANSFER_WINDOW_END
+
+
 func _try_rail() -> bool:
 	for i in rails.size():
 		var r: Dictionary = rails[i]
+		var source := int(r.get("transfer_from", -1))
+		if source >= 0 and physics_revision < SKI_FLOW_REVISION:
+			continue
 		var a: Vector3 = r.a
 		var b: Vector3 = r.b
 		var d := b - a
@@ -1112,7 +1144,10 @@ func _try_rail() -> bool:
 			continue
 		# A pop must clear the takeoff rail on the way up. The ordinary
 		# approach magnet otherwise pulls even a fully loaded jump back down.
-		var feature := int(r.get("feature", i))
+		var source_line := source >= 0 and int(_pending_rail.get("idx", -1)) == source
+		var transfer := source_line and int(_pending_rail.get("transfer_target", -1)) == i
+		var continued := source_line and bool(_pending_rail.get("transferred", false))
+		var feature := source if transfer or continued else int(r.get("feature", i))
 		var same := not _pending_rail.is_empty() and int(_pending_rail.idx) == feature
 		if physics_revision >= 4 and same and v_up > 0.0:
 			continue
@@ -1192,6 +1227,11 @@ func _try_rail() -> bool:
 				_pending_rail = {"idx": feature, "kind": r.kind, "rel": rel, "rel2": rel, "dist": 0.0,
 					"switchups": 0, "spin_on": rad_to_deg(spin_on), "entry_deg": entry_deg,
 					"clean_entry": entry_deg <= RAIL_GRADE_SKETCH}
+			if transfer:
+				# One linked box line, banked once on snow. Keep the entry,
+				# real slide distance, and Jam slot from the source box.
+				_pending_rail["transferred"] = true
+			_pending_rail.erase("transfer_target")
 			if physics_revision >= 4:
 				# Index the ordered, unique grip list by the leg that earned it.
 				if not same:
@@ -1439,6 +1479,7 @@ func respawn(p: Vector3, new_yaw: float, spd: float, switch := false) -> void:
 	_rail_brake_prev = false
 	_air_weight = 0.0
 	_grab_weight = 0.0
+	_grab_handoff = false
 	_pose_grab = ""
 	_coil_w = 0.0
 	_land_w = 0.0
@@ -1478,6 +1519,7 @@ func respawn(p: Vector3, new_yaw: float, spd: float, switch := false) -> void:
 	_pump = 0.0
 	_pump_armed = false
 	_stagger = 0.0
+	_stagger_duration = 0.0
 	_cheer_t = -1.0
 	_tweak = 0.0
 	_lead = 0.0
@@ -2233,6 +2275,8 @@ func _advance_pose(delta: float) -> void:
 		var hdir := vh.normalized() if vh.length() > 0.5 else Vector3(sin(yaw), 0.0, cos(yaw))
 		var best := 1e9
 		for rr in rails:
+			if rr.has("transfer_from") and not _pending_rail.has("transfer_target"):
+				continue
 			var seg: Vector3 = rr.b - rr.a
 			var tt := clampf((pos - rr.a).dot(seg) / maxf(seg.length_squared(), 0.0001), 0.0, 1.0)
 			var cp: Vector3 = rr.a + seg * tt
@@ -2274,12 +2318,21 @@ func _advance_pose(delta: float) -> void:
 		prepare = smoothstep(0.16, 0.36, air_t) * (1.0 - smoothstep(0.065, 0.32, _land_eta))
 	_brace = lerpf(_brace, prepare, 1.0 - exp(-(24.0 if airborne else 10.0) * delta))
 	_air_weight = move_toward(_air_weight, 1.0 if airborne else 0.0, delta * 7.5)
-	# Finish releasing the old grip before changing hands or target skis.
+	# A new input still releases the old contact before moving the glove,
+	# but the handoff has its own timing. An isolated grab keeps its pose.
+	var handoff := physics_revision >= SKI_FLOW_REVISION and airborne and grab_name != "" \
+			and _pose_grab != "" and (grab_name != _pose_grab or grab_side != _pose_side)
 	if _grab_weight <= 0.0:
 		_pose_grab = grab_name
 		_pose_side = grab_side
+		_grab_handoff = handoff
+		if handoff:
+			_tweak = 0.0  # Old ski emphasis is invisible at zero grip.
+	elif handoff:
+		_grab_handoff = true  # Keep the release arc even if the new grip is canceled.
 	var reaching := airborne and grab_name != "" and grab_name == _pose_grab and grab_side == _pose_side
-	_grab_weight = move_toward(_grab_weight, 1.0 if reaching else 0.0, delta * (5.5 if reaching else 5.0))
+	var grip_rate := (8.4 if _grab_handoff else 5.5) if reaching else (14.0 if handoff else 5.0)
+	_grab_weight = move_toward(_grab_weight, 1.0 if reaching else 0.0, delta * grip_rate)
 	# Once the hand has the ski, the rider pulls it into the tweak; it springs
 	# back as the grab is released.
 	_tweak = move_toward(_tweak, 1.0 if reaching and _grab_weight > 0.9 else 0.0, delta * (2.2 if reaching else 6.0))
@@ -2942,6 +2995,16 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 			else:
 				hand_l = hand_l.lerp(target, grip)
 				hand_r = hand_r.lerp(sh_r + tb * Vector3(-free_arm.x, free_arm.y, free_arm.z), grip)
+	# The short switch path clears the knee on release and reach. The
+	# arc is zero at both ends, so contact and the neutral carry don't jump.
+	if _grab_handoff and grip > 0.0 and grip < 1.0:
+		var arc := 4.0 * grip * (1.0 - grip)
+		var lateral := 0.19 if not cross_grab else 0.12
+		var forward := 0.06 if not cross_grab else 0.13
+		if _pose_side >= 0:
+			hand_r += Vector3(-lateral, 0.0, forward) * arc
+		if _pose_side <= 0:
+			hand_l += Vector3(lateral, 0.0, forward) * arc
 	# On release, sweep the crossing glove around, not through, the knee.
 	if settle > 0.0 and _pose_grab in ["Japan", "Mute"]:
 		var reach_out := (0.42 if _pose_grab == "Japan" else 0.18) * grip * (1.0 - grip) * settle

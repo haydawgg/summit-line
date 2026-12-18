@@ -53,7 +53,7 @@ func _run() -> void:
 					and (c.position + half_span).distance_to(b) < 0.01),
 				"Landing markers outside the designed downslope")
 	for rail in park.terrain.rails:
-		if rail.has("prev"):
+		if rail.has("prev") or rail.has("transfer_from"):
 			continue
 		count += 1
 		var a: Vector3 = rail.a
@@ -71,6 +71,7 @@ func _run() -> void:
 				"Missing approach cue: " + String(rail.name))
 	_check(boards.size() == 2 * count and corridors.size() == count, "Expect one sign and corridor per feature")
 	_test_first_line(park, boards)
+	_test_box_transfer(park)
 	park.free()
 
 	var race := Course.new()
@@ -143,3 +144,20 @@ func _test_first_line(park: Course, boards: Array[Label3D]) -> void:
 	park.set_first_line_visible(true)
 	_check(guide.is_visible_in_tree() and park.get_node("FirstLine") == guide, "Retry rebuilt the route")
 	_check(features == t.features and rails == t.rails, "Guide changed the course")
+
+
+func _test_box_transfer(park: Course) -> void:
+	var rail := park.terrain.rails.back() as Dictionary
+	_check(rail.has("transfer_from"), "The optional rail must not change existing rail IDs")
+	var line := park.get_node_or_null("BoxTransfer") as Node3D
+	_check(line != null and line.visible and not line.get_children().is_empty(), "No visible transfer route")
+	if line == null:
+		return
+	_check(line.get_children().any(func(n: Node): return n is Label3D and n.text == "POP RIGHT AT GOLD"),
+			"Transfer needs a direction cue separate from the normal ride-on signs")
+	_check(line.get_children().any(func(n: Node): return n is Decal and n.cull_mask == Course.SNOW_LAYERS),
+			"The transfer has no marked launch window")
+	park.set_transfer_visible(false)
+	_check(not line.is_visible_in_tree(), "A legacy replay should not draw the new obstacle")
+	park.set_transfer_visible(true)
+	_check(line.is_visible_in_tree(), "A live run should restore the transfer scenery")

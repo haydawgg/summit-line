@@ -815,6 +815,10 @@ func _rail_hint(s: Skier) -> void:
 		_hint("LEAN LEFT   ·   A / LEFT STICK ←", correction, -1.0, lean)
 	elif lean < -0.35 and projected < -0.2:
 		_hint("LEAN RIGHT   ·   D / LEFT STICK →", correction, -1.0, lean)
+	elif s.transfer_window():
+		_hint("TRANSFER   ·   D / LEFT STICK →", "Hold right and release a charged Space / LT.", -1.0, lean)
+	elif s.has_box_transfer() and s.rail_t < Skier.TRANSFER_WINDOW_START:
+		_hint("TRANSFER AHEAD   ·   SPACE / LT", "Charge now; release with right at gold.", -1.0, lean)
 	else:
 		_hint("BALANCE   ·   A / D OR LEFT STICK",
 				"Use small taps to center the marker." if starter else "Center the marker. Tap X / B to switch up.", -1.0, lean)

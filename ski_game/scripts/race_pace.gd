@@ -5,8 +5,9 @@ extends RefCounted
 
 const SECTORS := 4
 const HALF_WINDOW := Course.GATE_HALF + 0.35
-# Bump the layout revision when the gate sequence or scoring rules change.
-const SAVE_KEY := "pace_gs1_r%d" % Skier.PHYSICS_REVISION
+# Independent of replay physics. The gate sequence and scoring are unchanged,
+# so existing Classic/Daily splits and position ghosts keep their filenames.
+const SAVE_KEY := "pace_gs1_r4"
 
 var best := PackedFloat64Array()
 var target := PackedFloat64Array()
