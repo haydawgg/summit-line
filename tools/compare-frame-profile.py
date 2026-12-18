@@ -32,6 +32,11 @@ def arguments():
     p.add_argument("--godot", default=os.environ.get("GODOT_BIN", "godot"))
     p.add_argument("--modes", nargs="+", choices=("park", "race"), default=["park", "race"])
     p.add_argument("--no-capture", action="store_true", help="skip the post-measurement final frame PNG")
+    for side in ("baseline", "candidate"):
+        p.add_argument(f"--{side}-quality", type=int, choices=range(3), default=2,
+                       help="real F3 preset: 0 Low / 1 Medium / 2 High (default)")
+        p.add_argument(f"--{side}-treatment", choices=("stock", "fxaa", "atlas-2048", "fixed-penumbra", "combined"),
+                       default="stock", help="optional benchmark-only override; combined applies all three")
     args = p.parse_args()
     if (min(args.pairs, args.warmup, args.frames, args.sim_hz) < 1
             or re.fullmatch(r"[1-9]\d*x[1-9]\d*", args.resolution) is None):
@@ -65,6 +70,8 @@ def main():
     if not sys.platform.startswith("linux"):
         raise SystemExit("This benchmark isolates Godot player data using Linux XDG paths. Run on Linux.")
     trees = {"baseline": args.baseline.resolve(), "candidate": args.candidate.resolve()}
+    settings = {side: {"quality": getattr(args, f"{side}_quality"), "treatment": getattr(args, f"{side}_treatment")}
+                for side in trees}
     probe = Path(__file__).resolve().with_name("frame_profile.gd")
     for name, tree in trees.items():
         if not (tree / "ski_game/project.godot").is_file():
@@ -78,7 +85,7 @@ def main():
     revisions = {name: subprocess.check_output(["git", "-C", str(tree), "rev-parse", "HEAD"],
                                                 text=True).strip() for name, tree in trees.items()}
     summary = {"commits": revisions, "resolution": args.resolution, "sim_hz": args.sim_hz,
-               "warmup": args.warmup, "frames": args.frames, "pairs": args.pairs, "modes": {}}
+               "settings": settings, "warmup": args.warmup, "frames": args.frames, "pairs": args.pairs, "modes": {}}
     # Avoid a player's real settings, records or ghosts contaminating either half. On Linux
     # XDG_DATA_HOME is the standard Godot user-data location. Keep the functioning display
     # socket and driver/shader caches; the benchmark must use the same device/adapter.
@@ -104,7 +111,8 @@ def main():
                            "--resolution", args.resolution, "--disable-vsync", "--max-fps", "0",
                            "--fixed-fps", str(args.sim_hz), "--audio-driver", "Dummy",
                            "--rendering-method", "forward_plus", "--rendering-driver", "vulkan",
-                           "--script", str(probe), "--", "--autoplay", f"--{mode}", "--quality=2",
+                           "--script", str(probe), "--", "--autoplay", f"--{mode}", f"--quality={settings[name]['quality']}",
+                           f"--profile-treatment={settings[name]['treatment']}",
                            "--assist=0", f"--warmup={args.warmup}", f"--samples={args.frames}", *route]
                     if not args.no_capture:
                         cmd.append(f"--snapshot={out / (stem + '.png')}")
@@ -120,7 +128,8 @@ def main():
                             or result["end"]["tick"] <= result["start"]["tick"]):
                         raise SystemExit(f"Insufficient drawn gameplay frames in {stem}")
                     if (result["size"] != "(" + args.resolution.replace("x", ", ") + ")"
-                            or result["quality"] != 2 or result["renderer"] != "forward_plus"
+                            or result["quality"] != settings[name]["quality"] or result["renderer"] != "forward_plus"
+                            or result["treatment"] != settings[name]["treatment"]
                             or result["vsync_mode"] != 0):
                         raise SystemExit(f"Unexpected resolution/renderer/preset/cap in {stem}")
                     if not args.no_capture:
@@ -130,8 +139,11 @@ def main():
                     (out / f"{stem}.json").write_text(json.dumps(result) + "\n")
                     print(f"  {metrics(result)}", flush=True)
                 a, b = records["baseline"], records["candidate"]
-                same = ("start", "end", "gpu", "godot", "renderer", "size", "quality", "msaa", "ssao",
-                        "glow", "vsync_mode")
+                same = ("start", "end", "gpu", "godot", "renderer", "size", "vsync_mode")
+                applied = ("quality", "treatment", "msaa", "screen_aa", "ssao", "glow", "mist",
+                           "sun_angle", "sun_shadow_mode", "sun_shadow_m")
+                if settings["baseline"] == settings["candidate"]:
+                    same += applied
                 if any(a[k] != b[k] for k in same):
                     fields = ", ".join(k for k in same if a[k] != b[k])
                     raise SystemExit(f"Unmatched workload/settings ({fields}) in {mode} pair {pair + 1}")
@@ -140,7 +152,9 @@ def main():
                 runs.append({"pair": pair + 1, "baseline": ma, "candidate": mb, "fps_ratio": ratios[-1]})
             summary["modes"][mode] = {"gpu": a["gpu"], "renderer": a["renderer"], "godot": a["godot"],
                                       "runs": runs, "median_fps_ratio": stats.median(ratios),
-                                      "range_fps_ratio": [min(ratios), max(ratios)]}
+                                      "range_fps_ratio": [min(ratios), max(ratios)],
+                                      "effective": {"baseline": {k: a[k] for k in applied},
+                                                    "candidate": {k: b[k] for k in applied}}}
             if not args.no_capture:
                 summary["modes"][mode]["capture_sha256"] = pictures
                 summary["modes"][mode]["pairs_with_identical_pngs"] = sum(

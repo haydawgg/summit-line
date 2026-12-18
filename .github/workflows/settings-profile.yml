@@ -1,0 +1,62 @@
+name: Rendered graphics settings study
+# Opt in on this isolated benchmark branch; never run the study for ordinary pushes.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["perf/graphics-settings-study"]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[profile-settings]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {case: high-vs-medium, before: 2, after: 1, treatment: stock}
+          - {case: high-vs-low, before: 2, after: 0, treatment: stock}
+          - {case: high-fxaa, before: 2, after: 2, treatment: fxaa}
+          - {case: high-atlas, before: 2, after: 2, treatment: atlas-2048}
+          - {case: high-sun, before: 2, after: 2, treatment: fixed-penumbra}
+          - {case: high-combined, before: 2, after: 2, treatment: combined}
+          - {case: medium-sun, before: 1, after: 1, treatment: fixed-penumbra}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        id: gd
+        with:
+          path: ~/godot
+          key: godot-4.8-linux
+      - name: Get Godot 4.8
+        if: steps.gd.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/godot && cd ~/godot
+          curl -fsSL -o godot.zip https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip
+          unzip -qo godot.zip
+          mv Godot_v4.8-stable_linux.x86_64 godot && chmod +x godot
+      - name: Prepare software Vulkan
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth mesa-vulkan-drivers
+      - name: Measure matched park and race runs
+        env:
+          BEFORE: ${{ matrix.before }}
+          AFTER: ${{ matrix.after }}
+          TREATMENT: ${{ matrix.treatment }}
+        run: |
+          export GODOT_BIN="$HOME/godot/godot"
+          xvfb-run -a -s "-screen 0 1024x768x24" python3 tools/compare-frame-profile.py . . \
+            --output results --resolution 960x540 --warmup 18 --frames 42 --sim-hz 24 --pairs 2 \
+            --baseline-quality "$BEFORE" --candidate-quality "$AFTER" --candidate-treatment "$TREATMENT"
+          cat results/summary.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: settings-${{ matrix.case }}
+          path: results/
+          if-no-files-found: error
+          retention-days: 14

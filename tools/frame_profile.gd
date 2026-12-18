@@ -13,6 +13,8 @@ var calls := PackedInt32Array()
 var primitives := PackedInt32Array()
 var first_state := {}
 var capture := ""
+var treatment := "stock"
+var expected_quality := 2
 
 
 func _initialize() -> void:
@@ -21,7 +23,11 @@ func _initialize() -> void:
 
 func _start() -> void:
 	for arg in OS.get_cmdline_user_args():
-		if arg.begins_with("--warmup="):
+		if arg.begins_with("--profile-treatment="):
+			treatment = arg.trim_prefix("--profile-treatment=")
+		elif arg.begins_with("--quality="):
+			expected_quality = int(arg.get_slice("=", 1))
+		elif arg.begins_with("--warmup="):
 			warmup = maxi(1, int(arg.get_slice("=", 1)))
 		elif arg.begins_with("--samples="):
 			frames = maxi(1, int(arg.get_slice("=", 1)))
@@ -39,10 +45,23 @@ func _start() -> void:
 	game = scene.instantiate() as SummitGame
 	root.add_child(game)
 	current_scene = game
-	if not game.autopilot or game.quality != 2:
-		push_error("Expected --autoplay --quality=2.")
+	if not game.autopilot or game.quality != expected_quality:
+		push_error("Expected an autoplay run with the requested quality preset.")
 		quit(2)
 		return
+	# These overrides are diagnostic only. They never touch the player's settings.
+	if treatment not in ["stock", "fxaa", "atlas-2048", "fixed-penumbra", "combined"]:
+		push_error("Unknown profile treatment: " + treatment)
+		quit(2)
+		return
+	if treatment in ["fxaa", "combined"]:
+		root.msaa_3d = Viewport.MSAA_DISABLED
+		root.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
+	if treatment in ["atlas-2048", "combined"]:
+		RenderingServer.directional_shadow_atlas_set_size(2048, true)
+	if treatment in ["fixed-penumbra", "combined"]:
+		# Keep filtered directional shadows and all cascades; disable variable penumbra only.
+		game.sun.light_angular_distance = 0.0
 	RenderingServer.frame_post_draw.connect(_on_draw)
 
 
@@ -79,7 +98,10 @@ func _on_draw() -> void:
 		"frame_us": Array(durations), "draw_calls": Array(calls), "primitives": Array(primitives),
 		"start": first_state, "end": _state(), "warmup": warmup, "samples": frames,
 		"size": str(root.size), "quality": game.quality, "msaa": int(root.msaa_3d),
-		"ssao": game.env.ssao_enabled, "glow": game.env.glow_enabled,
+		"ssao": game.env.ssao_enabled, "glow": game.env.glow_enabled, "treatment": treatment,
+		"screen_aa": int(root.screen_space_aa), "sun_angle": game.sun.light_angular_distance,
+		"sun_shadow_mode": int(game.sun.directional_shadow_mode),
+		"sun_shadow_m": game.sun.directional_shadow_max_distance, "mist": game.valley_mist.visible,
 		"renderer": RenderingServer.get_current_rendering_method(), "gpu": RenderingServer.get_video_adapter_name(),
 		"godot": Engine.get_version_info().string, "vsync_mode": int(DisplayServer.window_get_vsync_mode())
 	}
