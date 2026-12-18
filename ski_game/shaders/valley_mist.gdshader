@@ -18,9 +18,11 @@ void fragment() {
 	// Long wind lanes, not vertical noise smeared over the whole mountain.
 	// Move wisps slowly through a stable height profile; no moving shell.
 	vec2 uv = world_pos.xz * vec2(0.00024, 0.00013);
-	vec2 drift = vec2(0.00037, 0.00015) * TIME;
-	float mass = texture(cloud_tex, uv + drift).r;
-	float wisp = texture(cloud_tex, uv * vec2(2.1, 4.2) + drift * 1.7 + 0.37).r;
+	// This project uses Godot's 3,600 s shader clock. Whole repeats on each
+	// axis leave a continuous bank when a long session wraps back to zero.
+	float phase = TIME / 3600.0;
+	float mass = texture(cloud_tex, uv + vec2(phase, phase)).r;
+	float wisp = texture(cloud_tex, uv * vec2(2.1, 4.2) + vec2(2.0 * phase, phase) + 0.37).r;
 	float deck = 65.0 + (mass - 0.5) * 150.0 + (wisp - 0.5) * 30.0;
 	float above = altitude - deck;
 	float inversion = smoothstep(-200.0, -50.0, above) * (1.0 - smoothstep(-12.0, 75.0, above));
