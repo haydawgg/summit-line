@@ -5,6 +5,8 @@ const FPS := 20
 const STEPS := 240 / FPS
 var frames := 0
 var out := ""
+var stills_only := false
+var got_scorecard := false
 
 
 func _run() -> void:
@@ -13,9 +15,12 @@ func _run() -> void:
 		push_error("Set SUMMIT_JAM_FRAMES and run on a real or virtual display")
 		quit(2)
 		return
-	var profile := isolated_profile()
-	if profile.is_empty():
-		push_error("Could not isolate capture profile")
+	# The wrapper sets the private profile *before* Vulkan initializes.
+	# Changing the user directory here breaks the already-open shader cache.
+	var profile := OS.get_environment("SUMMIT_JAM_PROFILE")
+	stills_only = OS.get_environment("SUMMIT_JAM_STILLS") == "1"
+	if profile.length() < 2 or not ProjectSettings.globalize_path("user://").begins_with(profile + "/"):
+		push_error("Use capture.sh so Godot starts in a private profile")
 		quit(2)
 		return
 	root.add_child(game)
@@ -48,8 +53,9 @@ func _run() -> void:
 	await process_frame
 	await frame_post_drawn()
 	check(root.get_texture().get_image().save_jpg(out.path_join("forks.jpg"), 0.94) == OK, "Missing fork comparison")
-	game.free()
-	remove_profile(profile)
+	game.queue_free()
+	await process_frame
+	await process_frame
 	print("NATIVE_JAM_FRAMES ", frames)
 	quit(1 if failed else 0)
 
@@ -64,6 +70,11 @@ func capture_frame(phase: int) -> void:
 		if phase == 1 and game.state == Game.State.RACE:
 			steer(11.0)
 		game._process(Game.SUBSTEP)
+	if stills_only and frames not in [10, 170] and (phase != 2 or got_scorecard):
+		frames += 1
+		return
+	if phase == 2:
+		got_scorecard = true
 	await process_frame
 	await frame_post_drawn()
 	var img := root.get_texture().get_image()
