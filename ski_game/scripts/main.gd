@@ -105,8 +105,10 @@ var line_practice: bool:
 var jumps := JumpSession.new()
 var progress := Progress.new()
 var jump_card: JumpCard
+var jam := ParkJam.new()
+var jam_card: JamCard
 var _practice: bool:
-	get: return line_practice or jumps.active
+	get: return line_practice or jumps.active or jam.active
 var _line_end_z := 0.0
 var _park_setup := {}
 var spawn_i := DEFAULT_SPAWN
@@ -246,6 +248,8 @@ func _ready() -> void:
 	add_child(hud)
 	jump_card = JumpCard.new()
 	jump_card.setup(hud, jumps)
+	jam_card = JamCard.new()
+	jam_card.setup(hud, jam)
 	get_viewport().size_changed.connect(_frame_jump_preview)
 	hud.menus.chosen.connect(_on_menu)
 	ghost = RaceGhost.new()
@@ -379,6 +383,7 @@ func _setup_input() -> void:
 	_action("respawn", [KEY_R], [JOY_BUTTON_Y])
 	_action("marker", [KEY_T], [JOY_BUTTON_X])
 	_action("jump_session", [KEY_J], [JOY_BUTTON_X])
+	_action("park_jam", [KEY_K], [JOY_BUTTON_DPAD_DOWN])
 	_action("jump_back", [KEY_ESCAPE], [JOY_BUTTON_B])
 	_action("spawn_slower", [KEY_BRACKETLEFT], [JOY_BUTTON_DPAD_LEFT])
 	_action("spawn_faster", [KEY_BRACKETRIGHT], [JOY_BUTTON_DPAD_RIGHT])
@@ -673,13 +678,21 @@ func _build_world(m: int) -> void:
 
 ## A short attempt borrows the Park world, not its markers or last-run slot.
 ## Keep the player's setup across retries, playback, and the return to title.
-func _prepare_line(end_z: float, jump_index: int, keep_marker: bool) -> void:
+func _prepare_line(end_z: float, jump_index: int, keep_marker: bool, jam_number: int) -> void:
 	var was_practice := _practice
+	var was_jam := jam.active
 	var same_practice := (line_practice and end_z == _line_end_z) \
-			or (jumps.active and jump_index == jumps.selected)
+			or (jumps.active and jump_index == jumps.selected) or (jam.active and jam_number > 0)
+	jam.active = mode == Mode.PARK and jam_number > 0
+	if was_jam and not jam.active:
+		jam.new_series()
+	if jam.active:
+		jam.setup(terrain)
+		jam.begin(jam_number, false, jam.record)
+	jam_card.refresh(0.0)
 	jumps.reset(terrain, jump_index if mode == Mode.PARK and end_z <= 0.0 else -1)
 	jump_card.refresh(hud.hints_enabled)
-	if mode == Mode.PARK and (end_z > 0.0 or jumps.active):
+	if mode == Mode.PARK and (end_z > 0.0 or jumps.active or jam.active):
 		if not was_practice:
 			_park_setup = {"speed": spawn_i, "switch": spawn_switch, "marker": has_marker,
 				"pos": marker_pos, "yaw": marker_yaw, "replay": last_replay, "jumps": jump_log}
@@ -754,14 +767,31 @@ func _retry_line(jump_index := -1) -> void:
 	cam.snap()
 
 
-func _reset_run(line_end_z := 0.0, jump_index := -1, keep_marker := false) -> void:
+func _start_jam(new_series: bool) -> void:
+	if new_series or jam.attempts.size() >= ParkJam.TRIES:
+		jam.new_series()
+	_reset_run(0.0, -1, false, jam.attempts.size() + 1)
+	_start_countdown()
+	_go()
+	cam.snap()
+
+
+func _show_jam() -> void:
+	hud.park_box.hide()
+	hud.progress_bg.hide()
+	hud.clear_hints()
+	jam_card.refresh(skier.pos.z)
+	jam_card.queue_redraw()
+
+
+func _reset_run(line_end_z := 0.0, jump_index := -1, keep_marker := false, jam_number := 0) -> void:
 	var was_replay := _play != null
 	_set_paused(false)
 	cam.make_current()
 	_end_recording()
 	_restore_replay_setup()
 	_reviewed_practice = null
-	_prepare_line(line_end_z, jump_index, keep_marker or was_replay)
+	_prepare_line(line_end_z, jump_index, keep_marker or was_replay, jam_number)
 	skier.assist = assist
 	hud.set_assist(ASSIST_NAMES[assist])
 	skier.physics_revision = Skier.PHYSICS_REVISION
@@ -808,6 +838,9 @@ func _watch_replay() -> void:
 		_reset_run()
 		_enter_title()
 		return
+	if jam.active and state == State.RACE:
+		hud.replay_notice("FINISH THIS ATTEMPT TO WATCH IT", false)
+		return
 	var run := _replay_candidate()
 	if run != null and run.length > 0:
 		# Watching a live run ends it; saving a copy does not.
@@ -849,7 +882,7 @@ func _on_menu(id: String) -> void:
 
 ## Stats, challenges and saved goals come only from the player's own live runs.
 func _counts() -> bool:
-	return _play == null and not autopilot
+	return _play == null and not autopilot and not jam.active
 
 
 func _announce(titles: Array[String]) -> void:
@@ -1103,10 +1136,16 @@ func _go() -> void:
 			pos = jumps.start(terrain)
 			yaw = jumps.heading(terrain, pos)
 			spd = JumpSession.SPEEDS[jumps.selected]
+		elif jam.active:
+			pos = jam.start(terrain)
+			yaw = atan2(terrain.center_x(jam.ramps[0].lip) - pos.x, ParkJam.RUN_IN)
+			spd = ParkJam.START_SPEED
 		_start_args = [pos, yaw, spd, switch, Replay.sample(skier)]
 		skier.respawn(pos, yaw, spd, switch)
 	_begin_recording()
-	if jumps.active:
+	if jam.active:
+		_show_jam()
+	elif jumps.active:
 		_show_jump()
 	elif not line_practice:
 		hud.countdown("GO" if mode == Mode.RACE else "DROP IN")
@@ -1137,6 +1176,9 @@ func _begin_recording() -> void:
 		_rec.header.first_line_end_z = _line_end_z
 	elif jumps.active:
 		_rec.header.jump_session = jumps.selected
+	elif jam.active:
+		_rec.header.jam_attempt = jam.attempt
+		_rec.header.jam_reference = jam.reference.duplicate()
 	_run_tick = 0
 
 
@@ -1185,9 +1227,16 @@ func _run_event(name: String) -> void:
 	if _rec != null and _play == null:
 		_rec.record_event(_run_tick, name)
 	match name:
-		"respawn": _respawn()
+		"jam_end":
+			if jam.active:
+				jam.requested_end = true
+		"respawn":
+			if not jam.active:
+				_respawn()
 		"cancel_pop": skier.cancel_pop()
-		"marker": _set_marker()
+		"marker":
+			if not jam.active:
+				_set_marker()
 		"spawn_faster": spawn_i = mini(spawn_i + 1, SPAWN_SPEEDS.size() - 1)
 		"spawn_slower": spawn_i = maxi(spawn_i - 1, 0)
 		"stance":
@@ -1213,7 +1262,10 @@ func _begin_playback(r: Replay) -> void:
 	var player_seed := course_seed
 	if mode == Mode.RACE and layout != course_seed:
 		_rebuild_course(layout)
-	_reset_run(float(h.get("first_line_end_z", 0.0)), int(h.get("jump_session", -1)), true)
+	_reset_run(float(h.get("first_line_end_z", 0.0)), int(h.get("jump_session", -1)), true,
+			clampi(int(h.get("jam_attempt", 0)), 0, ParkJam.TRIES))
+	if jam.active:
+		jam.begin(jam.attempt, true, h.get("jam_reference", []))
 	# These are working state for recorded respawns, markers and view options,
 	# never defaults for the next player-controlled run.
 	_replay_setup = {"speed": spawn_i, "switch": spawn_switch, "marker": has_marker,
@@ -1250,6 +1302,9 @@ func _begin_playback(r: Replay) -> void:
 	cam.mode = ChaseCam.Mode.CHASE
 	cam.frame_offset = 0.0
 	cam.snap()
+	if jam.active:
+		_show_jam()
+		return
 	if jumps.active:
 		jumps.playback = true
 		_show_jump()
@@ -1296,7 +1351,9 @@ func save_replay_copy() -> void:
 		hud.replay_notice("NO RUN TO SAVE YET", false)
 		return
 	var prefix := "park" if int(run.header.mode) == Mode.PARK else "race"
-	if run.header.has("jump_session"):
+	if run.header.has("jam_attempt"):
+		prefix = "park_jam"
+	elif run.header.has("jump_session"):
 		prefix = "jump_" + JumpSession.SIZES[int(run.header.jump_session)]
 	elif run.header.get("first_line_end_z", 0.0) > 0.0:
 		prefix = "first_line"
@@ -1365,7 +1422,10 @@ func _finish() -> void:
 			_reviewed_practice = _play  # Keep review actions bound to this result, not another take.
 			_end_recording(true)
 			_restore_replay_setup()
-			if jumps.active:
+			if jam.active:
+				hud.show_jump_result()
+				jam_card.queue_redraw()
+			elif jumps.active:
 				hud.show_jump_result()
 				jump_card.reveal(hud.hints_enabled)
 			else:
@@ -1519,6 +1579,11 @@ func _on_trick(info: Dictionary) -> void:
 			print("      land tilt=%.0f yaw=%.0f nose%s" % [info.land_tilt, info.land_yaw, "DOWN(over-rotated)" if info.pitch_sign < 0 else "UP(under-rotated)"])
 	if _counts() and state == State.RACE and String(res.name) != "":
 		_announce_and_save(progress.on_trick(info, res, mode == Mode.PARK))
+	if jam.active:
+		if state == State.RACE and jam.credit(info, res, _run_tick):
+			score = ParkJam.total(jam.points)
+			hud.trick_popup(res.name, int(res.points), bool(res.clean))
+		return
 	if jumps.active:
 		if state == State.RACE and jumps.credit(info, res, _run_tick):
 			score = jumps.points
@@ -1598,6 +1663,8 @@ func _on_jump_report(info: Dictionary) -> void:
 		else:
 			timing = float(info.lip_dist) / maxf(float(info.speed), 0.5)
 	info["timing"] = timing
+	if jam.active and state == State.RACE:
+		jam.touchdown(info, skier, _run_tick)
 	if jumps.active and state == State.RACE:
 		jumps.touchdown(info, skier, _run_tick, race_time)
 		jump_card.queue_redraw()
@@ -1611,7 +1678,7 @@ func _on_jump_report(info: Dictionary) -> void:
 	if jump_log.size() > 32:
 		jump_log.pop_front()
 	hud.set_jumps(jump_log)
-	if _play == null and not autopilot and not jumps.active:
+	if _play == null and not autopilot and not jumps.active and not jam.active:
 		hud.jump_hint(info, skier)
 	if _telemetry_print or autopilot:
 		print(format_jump(info))
@@ -1798,6 +1865,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if jumps.picking:
 		_jump_menu(event)
 		return
+	if event.is_action_pressed("park_jam") and state == State.TITLE and mode == Mode.PARK:
+		_start_jam(true)
+		return
 	if event.is_action_pressed("jump_session") and mode == Mode.RACE and state == State.TITLE:
 		_set_daily(not daily)
 		return
@@ -1845,6 +1915,12 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.is_action_pressed("restart"):
 		_reset_run()
 		_enter_title()
+	elif jam.active and not paused:
+		if event.is_action_pressed("respawn"):
+			if state == State.FINISHED:
+				_start_jam(false)
+			elif _play == null and state == State.RACE:
+				_run_event("jam_end")
 	elif _practice and not paused:
 		if event.is_action_pressed("respawn"):
 			_retry_line(jumps.selected if jumps.active else -1)
@@ -1972,7 +2048,9 @@ func _process(delta: float) -> void:
 	hud.update_park(score, combo_t / COMBO_WINDOW, float(SPAWN_SPEEDS[spawn_i]) * 3.6, has_marker, spawn_switch)
 	hud.update_overlay(skier)
 	var live := (state == State.COUNTDOWN or state == State.RACE) and not autopilot and _play == null
-	hud.update_hints(skier, race_time, live, delta, jumps.active)
+	hud.update_hints(skier, race_time, live, delta, jumps.active or jam.active)
+	if jam.active and state == State.RACE:
+		jam_card.refresh(skier.pos.z)
 	sfx.update(skier)
 	_update_rumble(delta)
 	_automation()
@@ -2066,6 +2144,17 @@ func _read_controls(dt := SUBSTEP) -> void:
 func _race_logic(delta: float, previous: Vector3) -> void:
 	if state == State.RACE:
 		top_speed = maxf(top_speed, skier.speed * 3.6)
+	if jam.active:
+		if state == State.RACE:
+			var why := jam.ending(skier, race_time)
+			if why != "":
+				if jam.seal(why, _play == null and not autopilot):
+					# Write just this record, not full Park scores, stats or replay slots.
+					var changes := ConfigFile.new()
+					changes.set_value("park_jam", "best_line", jam.record.duplicate())
+					_write_config.call_deferred(changes)
+				_finish()
+		return
 	if jumps.active:
 		if state == State.RACE and jumps.complete(skier, race_time, _play != null):
 			if _counts():
@@ -2208,6 +2297,7 @@ func _load_best() -> void:
 		pace.load_best(cf.get_value("race", RacePace.SAVE_KEY, PackedFloat64Array()))
 		best_score = cf.get_value("park", "best", 0)
 		progress.load_from(cf)
+		jam.record = ParkJam.checked_row(cf.get_value("park_jam", "best_line", []))
 		jumps.load_saved(cf.get_value("jumps", "stamps", []), cf.get_value("jumps", "best", []),
 				cf.get_value("jumps", "tries", []))
 		quality = clampi(cf.get_value("settings", "quality", quality), 0, QUALITY_NAMES.size() - 1)
