@@ -65,6 +65,23 @@ func snap() -> void:
 	look_at(_look, Vector3.UP)
 
 
+## Only called when composing a fixed preview or resizing its viewport. Keep the
+## authored shot if it fits; otherwise dolly back along its existing sightline.
+func fit_fixed_span(a: Vector3, b: Vector3, margin: float) -> void:
+	update_cam(0.0)
+	var half_width := get_viewport().get_visible_rect().size.x * 0.5
+	var usable := maxf(1.0, half_width - margin)
+	var back := 0.0
+	for point: Vector3 in [a, b]:
+		var offset := absf(unproject_position(point).x - half_width)
+		# Perspective offset scales inversely with eye-space depth.
+		var depth := -to_local(point).z
+		back = maxf(back, depth * (offset / usable - 1.0))
+	if back > 0.0:
+		fixed_from = global_position + global_basis.z * back
+		update_cam(0.0)
+
+
 func _chase_fov(spd: float) -> float:
 	return 64.0 + clampf((spd - 8.0) / 32.0, 0.0, 1.0) * 14.0
 

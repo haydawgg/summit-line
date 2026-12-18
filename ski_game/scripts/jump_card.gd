@@ -5,6 +5,11 @@ const INK := Color("0e2134f4")
 const DIM := Color("b5c7d8")
 const ICE := Color("62efd4")
 const GOLD := Color("ffdc5e")
+const PANEL_HEIGHT := 558.0
+const PIN_WIDTH := 140.0
+const PIN_HEIGHT := 38.0
+const PIN_RISE := 98.0
+const PIN_MARGIN := PIN_WIDTH * 0.5 + 14.0
 const TILE := Color("263c50")
 const RED := Color("ff9986")
 const PAD := 32.0
@@ -85,7 +90,7 @@ func _draw() -> void:
 		var keys := "C / L3   View       R / Y   Retry" if j.playback else "R / Y   Retry       J / X   Jumps"
 		_text(22, 64, keys, 18, Color.WHITE, 300)
 		return
-	draw_rect(Rect2(0, 0, WIDTH, 558), INK)
+	draw_rect(Rect2(0, 0, WIDTH, PANEL_HEIGHT), INK)
 	draw_rect(Rect2(0, 0, WIDTH, 5), ICE)
 	if j.picking:
 		_picker(j, i)
@@ -117,21 +122,47 @@ func _draw() -> void:
 		_text(PAD, 530, "Backspace / Back    Park menu", 18, DIM)
 
 
-func _pin(point: Vector3, label: String, color: Color) -> void:
-	var p := _cam.unproject_position(point) - position
-	var top := p - Vector2(0, 98)
-	top.x = minf(top.x, get_viewport_rect().size.x - position.x - 84)
+## Canvas-local marker captions. Keep them clear of the picker and one
+## another at large UI scales; their stems still end at the actual snow.
+func _pin_tops(lip: Vector2, end: Vector2) -> PackedVector2Array:
+	var a := lip - Vector2(0, PIN_RISE)
+	var b := end - Vector2(0, PIN_RISE)
+	var edge := PIN_MARGIN - position.x
+	var right := get_viewport_rect().size.x - position.x - PIN_MARGIN
+	var left := edge
+	if (a.y > 0 and a.y - PIN_HEIGHT < PANEL_HEIGHT) or (b.y > 0 and b.y - PIN_HEIGHT < PANEL_HEIGHT):
+		left = WIDTH + PIN_MARGIN
+	var gap := PIN_WIDTH + 8.0
+	if right - left < gap:
+		# No room to the right of the panel: use the clear strip above it.
+		left = edge
+		a.y = -12.0
+		b.y = a.y
+		if right - left < gap:
+			a.y -= PIN_HEIGHT + 8.0
+			a.x = clampf(a.x, left, right)
+			b.x = clampf(b.x, left, right)
+			return PackedVector2Array([a, b])
+	a.x = clampf(a.x, left, right - gap)
+	b.x = clampf(b.x, a.x + gap, right)
+	return PackedVector2Array([a, b])
+
+
+func _pin(p: Vector2, top: Vector2, label: String, color: Color) -> void:
 	draw_line(p, top, INK, 5.0, true)
 	draw_line(p, top, color, 2.0, true)
 	draw_circle(p, 9.0, INK)
 	draw_circle(p, 5.0, color)
-	draw_rect(Rect2(top - Vector2(70, 38), Vector2(140, 38)), INK)
-	_text(top.x - 70, top.y - 12, label, 19, color, 140, false, HORIZONTAL_ALIGNMENT_CENTER)
+	draw_rect(Rect2(top - Vector2(PIN_WIDTH * 0.5, PIN_HEIGHT), Vector2(PIN_WIDTH, PIN_HEIGHT)), INK)
+	_text(top.x - PIN_WIDTH * 0.5, top.y - 12, label, 19, color, PIN_WIDTH, false, HORIZONTAL_ALIGNMENT_CENTER)
 
 
 func _picker(j: JumpSession, i: int) -> void:
-	_pin(_lip, "TAKEOFF", GOLD)
-	_pin(_end, "DECK END", ICE)
+	var lip := _cam.unproject_position(_lip) - position
+	var end := _cam.unproject_position(_end) - position
+	var tops := _pin_tops(lip, end)
+	_pin(lip, tops[0], "TAKEOFF", GOLD)
+	_pin(end, tops[1], "DECK END", ICE)
 	_text(PAD, 51, "FREESTYLE PARK    /    PRACTICE", 18, ICE)
 	_text(PAD, 113, "Jump Sessions", 52)
 	for n in JumpSession.SIZES.size():
