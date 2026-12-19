@@ -260,6 +260,7 @@ var _jump_pose_from := 0.0
 var _jump_pose_strength := 0.0
 var _lead := 0.0         # upper body leading (+) or checking (-) the spin, rad
 var _wrap := 0.0         # arms wrapping into the spin, -1..1
+const SPOT_YAW_LIMIT := 1.25
 var _head_yaw := 0.0     # head turned beyond the chest, rad
 var _shift := 0.0        # shifty: skis and legs swung relative to the body, rad
 var _load := 0.0         # flip wind-up on the ground (-1 back .. 1 front)
@@ -282,6 +283,7 @@ var _catch_offset := Vector3.ZERO
 var _catch_tilt := Quaternion.IDENTITY
 var _catch_focus := Vector3.ZERO
 var _brace := 0.0        # prepare for snow before impact, decay through absorption
+var _landing_tuck := 0.0 # last airborne tuck, for the visual handoff only
 var _rail_leave_t := 9.0 # time since leaving a rail (pretzel-out)
 var _rail_leave_amp := 0.0
 var _rail_leave_side := 1.0
@@ -1121,6 +1123,7 @@ func _land(h: float) -> void:
 	ang_mom = Vector3.ZERO
 	compression = clampf(impact / 8.0, 0.2, 1.0)
 	tuck_s = minf(tuck_s, 0.4)
+	_landing_tuck = land_tuck if tuck_s < land_tuck else 0.0
 	info["clean"] = clean
 	info["land_tilt"] = tilt
 	info["land_yaw"] = yaw_err
@@ -1595,6 +1598,7 @@ func respawn(p: Vector3, new_yaw: float, spd: float, switch := false) -> void:
 	_switchup_t = 9.0
 	_turn_time = SWITCH_TURN_TIME
 	_brace = 0.0
+	_landing_tuck = 0.0
 	_catch_left = 0.0
 	_catch_weight = 0.0
 	_catch_previous = 0.0
@@ -2341,10 +2345,21 @@ func _advance_pose(delta: float) -> void:
 			var vb := body_basis.transposed() * Vector3(vel.x, 0.0, vel.z)
 			if vb.length() > 0.5:
 				var travel := atan2(vb.x, vb.z)
-				head = lerpf(head, clampf(travel - lead, -1.25, 1.25), find)
-	# Riding switch, the rider looks back over the left shoulder down the hill.
+				var sight := clampf(travel - lead, -SPOT_YAW_LIMIT, SPOT_YAW_LIMIT)
+				if physics_revision >= SKI_FLOW_REVISION:
+					# Both shoulders can spot a line directly behind the rider.
+					# Ease into the established glance there: an atan2 wrap
+					# must not ask the neck to turn through its full range.
+					var turn := angle_difference(lead, travel)
+					var committed := smoothstep(0.35, 0.75, absf(_head_yaw))
+					var rear := smoothstep(PI * 0.60, PI * 0.86, absf(turn))
+					sight = lerpf(clampf(turn, -SPOT_YAW_LIMIT, SPOT_YAW_LIMIT),
+							SPOT_YAW_LIMIT * signf(_head_yaw), rear * committed)
+				head = lerpf(head, sight, find)
+	# Start switch looking over the usual left shoulder. On a switch
+	# landing, keep the established glance rather than crossing the face.
 	if grounded and riding_switch and speed > 1.5:
-		head = 1.2
+		head = -1.2 if physics_revision >= SKI_FLOW_REVISION and _head_yaw < -0.35 else 1.2
 		lead = 0.35
 	_lead = lerpf(_lead, lead, 1.0 - exp(-8.0 * delta))
 	_wrap = lerpf(_wrap, wrap, 1.0 - exp(-8.0 * delta))
@@ -2704,6 +2719,11 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 	var grip := smoothstep(0.0, 1.0, _grab_weight)
 	var tail := _pose_grab == "Tail" or _pose_grab == "Blunt"
 	var display := mode != PosePass.CRASH
+	# Contact caps the physical tuck immediately. Carry the airborne silhouette
+	# while the arms open into the snow stance, not in the physics or crash pose.
+	var pose_tuck := tuck_s
+	if display and physics_revision >= SKI_FLOW_REVISION and grounded and _landing_tuck > tuck_s:
+		pose_tuck = lerpf(tuck_s, _landing_tuck, air)
 	var jump_presentation := display and physics_revision >= FIXED_CRASH_POSE_REVISION
 	var extend_amt := _extend_amt if jump_presentation else _crash_extend_amt
 	var ext := smoothstep(0.0, 1.0, _ext_pose) * extend_amt
@@ -2711,7 +2731,7 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 		# Let the legs stay under the torso during a spin instead of
 		# fighting the wrap with the full straight jump silhouette.
 		var spin := smoothstep(1.5, 4.0, absf(_wy))
-		var flip_tuck := smoothstep(0.55, 0.95, tuck_s) * smoothstep(1.4, 3.0, absf(_wx))
+		var flip_tuck := smoothstep(0.55, 0.95, pose_tuck) * smoothstep(1.4, 3.0, absf(_wx))
 		var drive := _jump_extension() * (1.0 - _brace) * lerpf(1.0, 0.46, spin)
 		if on_rail:
 			# Keep the moving stance at the catch, then return to the
@@ -2750,7 +2770,7 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 	var moving := ground_pose * (1.0 - still) * clampf(speed / 4.0, 0.0, 1.0)
 	var c := maxf(crouch, lerpf(crouch, 0.4 + 0.32 * absf(clampf(lean, -1.0, 1.0)), moving))
 	c = lerpf(lerpf(lerpf(c, 0.5, push), -0.1, ext), 1.28, grip)
-	var tuck := tuck_s * (1.0 - air) * (1.0 - push)
+	var tuck := pose_tuck * (1.0 - air) * (1.0 - push)
 	var stance := 0.12
 	var inside := clampf(lean, -1.0, 1.0) * 0.12
 	var lf := Vector3(stance, 0.0, -inside)
@@ -3027,7 +3047,7 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 		hand_l = hand_l.lerp(hip + ph, push)
 		hand_r = hand_r.lerp(hip + Vector3(-ph.x, ph.y, ph.z), push)
 	if air > 0.0:
-		var spread := maxf(spot, 1.0 - clampf(tuck_s * 1.5, 0.0, 1.0))
+		var spread := maxf(spot, 1.0 - clampf(pose_tuck * 1.5, 0.0, 1.0))
 		# Open flight shape: hands forward at chest height, a little wide.
 		var offset := Vector3(-0.08, -0.1, 0.1).lerp(Vector3(0.14 + spot * 0.2, 0.26 + spot * 0.08, 0.1 - spot * 0.15), spread)
 		hand_l += offset * air
@@ -3096,7 +3116,7 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 		sh_r += spine * 0.014 * su
 
 	# Tucked in a flip, the hands pull the shins in to the chest.
-	var hug := smoothstep(0.55, 0.95, tuck_s) * smoothstep(1.5, 3.5, absf(_wx)) * air * (1.0 - grip)
+	var hug := smoothstep(0.55, 0.95, pose_tuck) * smoothstep(1.5, 3.5, absf(_wx)) * air * (1.0 - grip)
 	if hug > 0.0:
 		# Grip the outside/front of the shin so the hands stay clear of the
 		# knee and shin meshes while still hugging the legs to the chest.
