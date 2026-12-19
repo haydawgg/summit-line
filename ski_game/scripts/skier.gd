@@ -29,6 +29,9 @@ enum St { GROUND, AIR, RAIL, RAGDOLL }
 const SnowWake := preload("res://scripts/snow_wake.gd")
 const SKI_FLOW_REVISION := 5
 const PHYSICS_REVISION := SKI_FLOW_REVISION
+# Older crashes take their elbow/ski hints from the last drawn pose.
+# Change the displayed jump only once the crash seed is independent of it.
+const FIXED_CRASH_POSE_REVISION := 4
 const BUTTER_MIN_SPEED := 3.0  # m/s average over the butter
 const G := 9.81
 const MASS := 80.0
@@ -564,7 +567,8 @@ func _do_pop(c: float) -> void:
 				ang_mom = keep
 				_add_neutral_rotation(I)
 				# The impulse belongs to this jump, not the next natural lip.
-				_start_jump_pose(c, time_to_land(), _jump_extension())
+				if physics_revision >= FIXED_CRASH_POSE_REVISION:
+					_start_jump_pose(c, time_to_land(), _jump_extension())
 
 
 # ---------------------------------------------------------------- ground --
@@ -737,7 +741,8 @@ func _finish_butter() -> void:
 
 
 func _takeoff() -> void:
-	var departure := _pose_transform().basis
+	var animate := physics_revision >= FIXED_CRASH_POSE_REVISION
+	var departure := _pose_transform().basis if animate else Basis.IDENTITY
 	var charge := maxf(0.0, _takeoff_pop)
 	if butter_t > 0.0:
 		_finish_butter()
@@ -754,11 +759,12 @@ func _takeoff() -> void:
 		body_basis = Basis(body_basis.y, -twist * HOLD_TWIST) * body_basis
 	# Leave the rendered root in the snow pose, then let the physical spin
 	# carry it forward without the instantaneous jump into the held twist.
-	_takeoff_basis_error = (departure * body_basis.transposed()).get_rotation_quaternion()
-	_takeoff_wind = wind
-	_takeoff_load = _coil_w
-	_takeoff_age = 0.0
-	_takeoff_overlap = 1.0
+	if animate:
+		_takeoff_basis_error = (departure * body_basis.transposed()).get_rotation_quaternion()
+		_takeoff_wind = wind
+		_takeoff_load = _coil_w
+		_takeoff_age = 0.0
+		_takeoff_overlap = 1.0
 	var cork := clampf(absf(spin_amt) * 2.0, 0.0, 1.0)
 	var w_body := Vector3(_ry * FLIP_OPEN, -spin_amt * SPIN_OPEN + _ground_yaw_rate * 0.7, _lx * ROLL_OPEN * cork)
 	ang_mom = body_basis * (I * w_body)
@@ -786,7 +792,8 @@ func _takeoff() -> void:
 	_crash_pop_power = 0.0
 	_land_eta = time_to_land()
 	_eta_t = 0.1
-	_start_jump_pose(charge, _land_eta)
+	if animate:
+		_start_jump_pose(charge, _land_eta)
 	took_off.emit()
 
 
@@ -2526,7 +2533,8 @@ func update_visual(alpha := 1.0, delta := 1.0 / 60.0, crash_seed := false) -> vo
 		_visual_ragdoll(alpha)
 		return
 	global_transform = _previous_transform.interpolate_with(_visual_transform(), alpha)
-	if not crash_seed and (_takeoff_overlap > 0.0 or _previous_takeoff_rotation != Quaternion.IDENTITY):
+	if not crash_seed and physics_revision >= FIXED_CRASH_POSE_REVISION \
+			and (_takeoff_overlap > 0.0 or _previous_takeoff_rotation != Quaternion.IDENTITY):
 		var xf := global_transform
 		xf.basis = Basis(_previous_takeoff_rotation.slerp(_takeoff_rotation(), alpha)) * xf.basis
 		global_transform = xf
@@ -2695,8 +2703,10 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 	var grip := smoothstep(0.0, 1.0, _grab_weight)
 	var tail := _pose_grab == "Tail" or _pose_grab == "Blunt"
 	var display := mode != PosePass.CRASH
-	var ext := smoothstep(0.0, 1.0, _ext_pose) * (_extend_amt if display else _crash_extend_amt)
-	if display and _jump_pose_active:
+	var jump_presentation := display and physics_revision >= FIXED_CRASH_POSE_REVISION
+	var extend_amt := _extend_amt if jump_presentation else _crash_extend_amt
+	var ext := smoothstep(0.0, 1.0, _ext_pose) * extend_amt
+	if jump_presentation and _jump_pose_active:
 		# Let the legs stay under the torso during a spin instead of
 		# fighting the wrap with the full straight jump silhouette.
 		var spin := smoothstep(1.5, 4.0, absf(_wy))
@@ -2713,8 +2723,8 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 	var still := smoothstep(0.0, 1.0, _still) * (1.0 - air)
 	# Spin coil: the torso is twisted by `twist`; the arms wrap and the knees dip
 	# to show the load before it is released.
-	var ground_pose := 1.0 if grounded else (_takeoff_overlap if display and airborne else 0.0)
-	var pose_wind := _takeoff_wind if display and not grounded else wind
+	var ground_pose := 1.0 if grounded else (_takeoff_overlap if jump_presentation and airborne else 0.0)
+	var pose_wind := _takeoff_wind if jump_presentation and not grounded else wind
 	var coil := clampf(absf(pose_wind) - 0.06, 0.0, 1.0) * (1.0 - air) * ground_pose * (1.0 - grip)
 	var antic := _rail_antic * (1.0 - grip)
 	var rail_e := clampf(_rail_absorb, 0.0, 1.2)
@@ -2817,7 +2827,7 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 			want_l = _ski_follow(body_xf * body_l, body_xf, cant)
 			want_r = _ski_follow(body_xf * body_r, body_xf, cant)
 		# Never mix the last displayed frame into a new ragdoll's seed.
-		if not _ski_prev_valid or (mode == PosePass.CRASH and physics_revision >= 4):
+		if not _ski_prev_valid or (mode == PosePass.CRASH and physics_revision >= FIXED_CRASH_POSE_REVISION):
 			_ski_prev_l = want_l
 			_ski_prev_r = want_r
 			_ski_prev_valid = true
@@ -2953,7 +2963,7 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 			hand_r += plant
 	# Loading a pop: arms swing back as the legs sink, ready to drive up.
 	var load := _coil_w
-	if display and airborne:
+	if jump_presentation and airborne:
 		load = lerpf(load, _takeoff_load, _takeoff_overlap)
 	load *= 1.0 - air
 	hand_l += Vector3(0.05, -0.12, -0.40) * load
@@ -2967,7 +2977,7 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 			hand_r += Vector3(0.14, 0.08, 0.08) * coil
 			hand_l += Vector3(0.10, 0.14, -0.10) * coil
 	# Follow through from the wind-up around the knees, not across them.
-	if display and airborne and _takeoff_overlap > 0.0:
+	if jump_presentation and airborne and _takeoff_overlap > 0.0:
 		var arc_out := 0.08 * smoothstep(0.15, 0.9, absf(_takeoff_wind)) \
 				* smoothstep(0.0, 0.035, _takeoff_age) * _takeoff_overlap * (1.0 - grip)
 		hand_l.x += arc_out
@@ -3162,7 +3172,7 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 				sh_r += sh_dir
 	hand_l = sh_l + (hand_l - sh_l).limit_length(reach_cap)
 	hand_r = sh_r + (hand_r - sh_r).limit_length(reach_cap)
-	if mode == PosePass.CRASH and physics_revision >= 4:
+	if mode == PosePass.CRASH and physics_revision >= FIXED_CRASH_POSE_REVISION:
 		# Open the elbows in the twisting torso's frame. Render-history
 		# hints depend on FPS, and fixed bend hints can flip a spinning arm.
 		_elbow_dir_l = tb * Vector3(1.0, 0.2, 0.3).normalized()
@@ -3183,10 +3193,10 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 	# ground_n stays at the launch normal in flight. A flat hop or roll-off
 	# keeps the quiet carry; reaching for a ski at takeoff skips the sweep.
 	if display and airborne and air_t < 0.44:
-		var power := _jump_pose_strength if _jump_pose_active else _extend_amt
+		var power := _jump_pose_strength if jump_presentation and _jump_pose_active else extend_amt
 		var drive := smoothstep(0.0, 0.12, -ground_n.z) * smoothstep(0.55, 1.0, power)
 		drive *= smoothstep(0.0, 0.18, _air_weight - 2.0 * _grab_weight) * (1.0 - smoothstep(0.18, 0.44, air_t))
-		if _jump_pose_active:
+		if jump_presentation and _jump_pose_active:
 			drive *= smoothstep(0.0, 0.032, _jump_pose_age) * (1.0 - _brace)
 		drive *= (1.0 - smoothstep(0.0, 0.28, _grab_weight)) * (1.0 - tuck_s)
 		drive *= 1.0 - smoothstep(0.4, 2.0, maxf(absf(_wx), absf(_wy)))
