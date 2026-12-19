@@ -10,6 +10,9 @@ const DT := Game.SUBSTEP
 class Session extends Game:
 	var builds := 0
 
+	func _daily_seed() -> int:
+		return 20261219  # 38 gates; Classic has 36. Stable across test dates.
+
 	func _build_world(m: int) -> void:
 		builds += 1
 		super._build_world(m)
@@ -333,6 +336,78 @@ func _race_and_transitions() -> void:
 	_tap(KEY_F6)
 	_check(game.state == Game.State.TITLE and not game.paused and not game.hud.pause_box.visible,
 			"F6 → F6 left PAUSED over the title")
+	await _cross_layout_records()
+
+
+func _same_pace(a: PackedFloat64Array, b: PackedFloat64Array) -> bool:
+	if a.size() != b.size():
+		return false
+	for i in a.size():
+		if not is_equal_approx(a[i], b[i]):
+			return false
+	return true
+
+
+func _cross_layout_records() -> void:
+	var classic_time := game.best_time
+	var classic_pace := game.pace.best
+	var classic_track := game.ghost.track
+	var classic_yaws := game.ghost.yaws
+	_tap(KEY_J)
+	_drop_in()
+	_finish_live(true)
+	await process_frame
+	await process_frame
+	var daily_time := game.best_time
+	var daily_pace := game.pace.best
+	var daily_track := game.ghost.track
+	var daily_yaws := game.ghost.yaws
+	_check(classic_pace.size() == 37 and daily_pace.size() == 39 and classic_track != daily_track,
+			"Race replay fixture did not finish both distinct layouts")
+	_tap(KEY_BACKSPACE)
+	_tap(KEY_J)  # Classic selected, but the last live recording is Daily.
+	_tap(KEY_TAB)
+	while game._switching:
+		await process_frame
+	_check(game.mode == Game.Mode.PARK, "Cross-mode replay fixture did not reach Park")
+	var profile := _profile()
+	_tap(KEY_F6)  # Park title opens a Daily Race replay while Classic is selected.
+	while game._switching:
+		await process_frame
+	_steps(12)
+	game._process(1.0 / 60.0)
+	_check(game.mode == Game.Mode.RACE and game.course_seed == game._daily_seed()
+			and game._play != null and is_equal_approx(game.best_time, daily_time)
+			and _same_pace(game.pace.target, daily_pace)
+			and game.ghost.visible and game.ghost.track == daily_track and game.ghost.yaws == daily_yaws,
+			"Foreign Daily replay showed the Classic PB, splits or ghost")
+	_tap(KEY_F6)
+	_check(game.state == Game.State.TITLE and game.course_seed == Game.CLASSIC_SEED
+			and is_equal_approx(game.best_time, classic_time) and _same_pace(game.pace.best, classic_pace)
+			and game.ghost.track == classic_track and game.ghost.yaws == classic_yaws and _profile() == profile,
+			"Early replay exit lost the selected Classic references or changed the profile")
+
+	_drop_in()  # Save a partial Classic take in the normal last-replay slot.
+	_steps(80)
+	_tap(KEY_BACKSPACE)
+	_tap(KEY_J)
+	_tap(KEY_F6)
+	_check(game._play != null and game.course_seed == Game.CLASSIC_SEED
+			and is_equal_approx(game.best_time, classic_time) and _same_pace(game.pace.target, classic_pace)
+			and game.ghost.track == classic_track and game.ghost.yaws == classic_yaws,
+			"Foreign Classic replay used Daily references")
+	_steps(120)  # Partial take naturally ends on the title.
+	_tap(KEY_H)  # A normal subsequent settings save must not erase Daily splits.
+	await process_frame
+	await process_frame
+	var cf := ConfigFile.new()
+	cf.load(Game.SAVE_PATH)
+	var saved: PackedFloat64Array = cf.get_value("daily", RacePace.SAVE_KEY, PackedFloat64Array())
+	_check(game.state == Game.State.TITLE and game.daily and game.course_seed == game._daily_seed()
+			and _same_pace(game.pace.best, daily_pace) and _same_pace(saved, daily_pace)
+			and is_equal_approx(game.best_time, daily_time) and game.ghost.track == daily_track
+			and game.ghost.yaws == daily_yaws, "Natural replay exit and settings save erased Daily PB splits")
+	_tap(KEY_J)
 
 
 func _imported_practice() -> void:

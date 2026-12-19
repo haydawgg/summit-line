@@ -75,30 +75,34 @@ func _add(id: String, amount: float) -> void:
 	stats[id] = stats[id] + (int(roundf(amount)) if stats[id] is int else amount)
 
 
-## A recognised trick in a live run. Returns newly completed challenge titles.
+## A real touchdown counts even if the jump was too short to name.
+func on_landing(air: float, clean: bool, park: bool) -> Array[String]:
+	var out: Array[String] = []
+	stats.air = float(stats.air) + air
+	if clean:
+		_add("clean", 1)
+		if park:
+			_note(out, "first_clean")
+			if air >= 2.5:
+				_note(out, "big_air")
+	return out
+
+
+## Named tricks are counted separately: a plain hop isn't a scored trick.
 func on_trick(info: Dictionary, res: Dictionary, park: bool) -> Array[String]:
 	var out: Array[String] = []
 	_add("tricks", 1)
-	var clean := bool(res.clean)
-	if info.kind == "air" and clean:
-		_add("clean", 1)
-	var air := float(info.get("air", 0.0))
-	if info.kind == "air":
-		stats.air = float(stats.air) + air
 	if info.has("rail"):
 		_add("rail", float(info.rail.dist))
 		if float(info.rail.dist) >= 10.0:
 			_note(out, "rail_10")
 		if int(info.rail.get("switchups", 0)) > 0:
 			_note(out, "switchup")
-	if park and info.kind == "air" and clean:
-		_note(out, "first_clean")
+	if park and info.kind == "air" and res.clean:
 		if int(res.spin) >= 360:
 			_note(out, "spin_360")
 		if int(res.flips) >= 1:
 			_note(out, "flip")
-		if air >= 2.5:
-			_note(out, "big_air")
 		for g in info.get("grabs", []):
 			if float(g[1]) >= 1.0:
 				_note(out, "grab_hold")

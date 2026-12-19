@@ -18,6 +18,49 @@ func _check(ok: bool, what: String) -> void:
 		push_error(what)
 
 
+func _key(code: Key, down: bool) -> void:
+	var e := InputEventKey.new()
+	e.physical_keycode = code
+	e.pressed = down
+	Input.parse_input_event(e)
+	Input.flush_buffered_events()
+
+
+func _check_short_hop(game: Game) -> void:
+	_key(KEY_ENTER, true)
+	_key(KEY_ENTER, false)
+	for i in 900:
+		if game.state == Game.State.RACE:
+			break
+		game._tick(Game.SUBSTEP)
+	for i in 60:
+		game._tick(Game.SUBSTEP)
+	_key(KEY_CTRL, true)
+	for i in 40:
+		game._tick(Game.SUBSTEP)
+	_key(KEY_CTRL, false)
+	for i in 250:
+		game._tick(Game.SUBSTEP)
+	var report: Dictionary = {} if game.jump_log.is_empty() else game.jump_log.back()
+	var air := float(report.get("air", 0.0))
+	_check(report.get("result") == "clean" and air > 0.3 and air < 0.9,
+			"Expected a real, short, clean Park hop")
+	_check(game.progress.done.has("first_clean") and game.progress.stats.clean == 1
+			and is_equal_approx(game.progress.stats.air, air),
+			"An unnamed clean hop lost First Touchdown, clean landing or airtime")
+	_check(game.progress.stats.tricks == 0 and game.score == 0 and game.combo_n == 0,
+			"An unnamed hop was counted as a trick or scored points")
+	var take := game._rec
+	game._rec = null
+	game.start_replay(take)
+	for i in take.length:
+		game._tick(Game.SUBSTEP)
+	_check(game.progress.stats.clean == 1 and is_equal_approx(game.progress.stats.air, air),
+			"The same landing earned lifetime stats again on playback")
+	game._reset_run()
+	game._enter_title()
+
+
 func _run() -> void:
 	ProjectSettings.set_setting("application/config/use_custom_user_dir", true)
 	ProjectSettings.set_setting("application/config/custom_user_dir_name",
@@ -28,13 +71,14 @@ func _run() -> void:
 	var p := Progress.new()
 	var info := {"kind": "air", "air": 2.7, "grabs": [["mute", 1.2]]}
 	var res := {"name": "Left 360 Mute", "points": 900, "spin": 360, "flips": 0, "clean": true}
-	var titles := p.on_trick(info, res, true)
+	var titles := p.on_landing(info.air, true, true)
+	titles.append_array(p.on_trick(info, res, true))
 	for t in ["First Touchdown", "Full Rotation", "Hang Time", "Tweaked"]:
 		_check(t in titles, "Clean 360 with a long grab did not complete %s" % t)
-	_check(p.on_trick(info, res, true).is_empty(), "A challenge completed twice")
+	_check(p.on_landing(info.air, true, true).is_empty() and p.on_trick(info, res, true).is_empty(), "A challenge completed twice")
 	_check(p.stats.tricks == 2 and p.stats.clean == 2 and is_equal_approx(p.stats.air, 5.4),
 			"Stats did not add up: %s" % [p.stats])
-	_check(p.on_trick(info, res, false).is_empty() and not p.done.has("flip"),
+	_check(p.on_landing(info.air, true, false).is_empty() and p.on_trick(info, res, false).is_empty() and not p.done.has("flip"),
 			"A Race trick completed a Park challenge")
 	_check(p.on_race_finish(36, 36, 1.0) == ["Clean Sheet", "Style Points"], "Race challenges")
 	_check(p.on_jump_stamps([7, 7, 7, 3]).is_empty() and p.on_jump_stamps([7, 7, 7, 7]) == ["Session Master"],
@@ -62,6 +106,7 @@ func _run() -> void:
 	game._play = Replay.new()
 	_check(not game._counts(), "A replay counted towards stats")
 	game._play = null
+	_check_short_hop(game)
 	game._on_menu("challenges")
 	_check(game.hud.menus.is_open() and game.hud.menus._info_title.text.begins_with("CHALLENGES"),
 			"CHALLENGES page did not open")
