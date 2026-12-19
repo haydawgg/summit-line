@@ -69,11 +69,11 @@ Menus work with the D-pad or arrow keys, **A / Enter** to select and **B / Esc**
 
 For a spin, wind up with the right stick or Left/Right, then center it as you release Pop. Wind-up still builds gradually; your release no longer waits for the smoothing to catch up. A grab needs a quarter-second hold to count. Switching to another grab earns a distinct trick; regrabbing the same one adds held time, not another base award.
 
-On results, **F5** saves the run you just finished and **F6** watches the same run. During a run, F5 saves a copy through the last recorded tick without stopping you; F6 ends the run and plays those inputs back. Watching cannot change your records or next run's setup. Press **F6** again or **Backspace / Back** to leave playback.
+On results, **F5** saves the run you just finished and **F6** watches the same run. During a run, F5 saves a copy through the last recorded tick without stopping you; F6 ends the run and plays those inputs back. Closing the game window during a normal run saves the current take to the same F6 slot as Quit Game. Exiting a practice or watching a replay does not replace that slot. Watching cannot change your records or next run's setup. Press **F6** again or **Backspace / Back** to leave playback.
 
 With live hints enabled (H / R3), the panel shows rail balance, grab timing, and what went wrong on a rough landing. Runs recorded with older physics still play back with their original handling and scoring.
 
-Start with A or Start on any connected controller. If the active controller disconnects mid-run, the game pauses and cancels a charged pop. Press Start on a replacement controller or Esc on the keyboard to resume.
+Start with A or Start on any connected controller. If the active controller disconnects mid-run, the game pauses and cancels a charged pop. Press Start on a replacement controller or Esc on the keyboard to resume. Leaving the game window pauses a live run or countdown and cancels a loaded jump; returning focus does not resume it. During a manual pause, releasing your last held pop control cancels the jump. Keeping it held lets you release deliberately after resuming.
 
 On a rail or box, tap **X / B** once to switch up. A quick press still registers between rendered frames; holding the button does not repeat it. Pop from a rail to hop or wind up a switch-up. Qualifying grabs into, over and out of the slide count as one line when you land; a straight hop no longer earns a switch-up. Rails ring and boxes thrum, and the scrape roughens toward the leaning side as you lose balance.
 
@@ -89,7 +89,7 @@ At the finish compare four nine-gate sectors. **VS PACE** is the time gained or 
 
 ## First Line practice
 
-On the Park title screen, press **R** on keyboard or **Y** on gamepad for a short practice run. Follow the teal arrows: **small jump → ride-on box on skier’s right → medium jump**. You can miss a feature and keep going; the results show which ones you landed. H / R3 toggles technique hints without adding steering or balance assist.
+On the Park title screen, press **R** on keyboard or **Y** on gamepad for a short practice run. Follow the teal arrows: **small jump → ride-on box on skier’s right → medium jump**. You can miss a feature and keep going; the results show which ones you landed. For S and M, take off from the ramp and land at or beyond the end of the deck. Hops on the approach or beside the kicker do not earn a stamp; trick scoring is separate. Older First Line replays keep their original judging rules and result cards. H / R3 toggles technique hints without adding steering or balance assist.
 
 Press **R / Y** to retry, **F6 / L3** on the results to watch the attempt, or **F5** to save a separate practice replay. **Backspace / Back** returns to the menu. Practice keeps your regular Park setup, best score, and last full-run replay separate.
 
