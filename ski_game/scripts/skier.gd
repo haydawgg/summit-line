@@ -21,7 +21,7 @@ signal jump_report(info: Dictionary)
 signal popped(charge: float)
 signal coil_released(charge: float)
 signal pumped(power: float)
-signal landed(impact: float, clean: bool)
+signal landed(impact: float, clean: bool, has_trick_report: bool)
 signal rail_switchup(count: int)
 
 enum St { GROUND, AIR, RAIL, RAGDOLL }
@@ -1127,13 +1127,14 @@ func _land(h: float) -> void:
 	info["pitch_sign"] = signf(body_basis.z.dot(n))
 	info["impact"] = impact
 	info["switch_land"] = sw
-	landed.emit(impact, clean)
+	var has_trick_report := air_t > 0.3 or info.has("rail")
+	landed.emit(impact, clean, has_trick_report)
 	# Absorbing the landing with tucked legs loads the pump for the exit.
 	if land_tuck > 0.25:
 		_pump = minf(_pump + impact * PUMP_LAND * clampf(land_tuck, 0.0, 1.0), PUMP_CAP)
 		if _pump >= PUMP_MIN:
 			_pump_armed = true
-	if air_t > 0.3 or info.has("rail"):
+	if has_trick_report:
 		if impact > 1.5:
 			_puff(pos + n * 0.05, impact)
 		trick_done.emit(info)

@@ -11,6 +11,9 @@ class Session extends Game:
 	func _load_best() -> void:
 		best_time = 90.0  # A pre-pace record, with no matching gate data.
 
+	func _checkpoint_progress() -> void:
+		pass  # Direct suite runs must not write test stats to the player profile.
+
 	func _save_config() -> void:
 		writes += 1
 

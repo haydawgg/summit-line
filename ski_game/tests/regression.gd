@@ -579,7 +579,7 @@ func _test_landings(s: Skier) -> void:
 	var cb := func(info: Dictionary): reports.append(info)
 	s.trick_done.connect(cb)
 	var landed_ev: Array = []
-	var lcb := func(impact: float, clean: bool): landed_ev.append([impact, clean])
+	var lcb := func(impact: float, clean: bool, _has_trick_report: bool): landed_ev.append([impact, clean])
 	s.landed.connect(lcb)
 	var p := s.terrain.course_point(30.0, 0.0)
 	var n := s.terrain.normal(p.x, p.z)

@@ -15,7 +15,8 @@ const COMBO_WINDOW := 2.6
 # Park scoring rules. Revision 2: exact repeats inside one combo are worth
 # REPEAT_DECAY of the previous take, the multiplier stops at COMBO_MULT_CAP,
 # and butters must be ridden, not spun on the spot. Older replays keep 1.
-const SCORING_REVISION := 2
+# Revision 3: even an unnamed sketchy touchdown breaks an unbanked chain.
+const SCORING_REVISION := 3
 const REPEAT_DECAY := 0.5
 const COMBO_MULT_CAP := 10
 const FIRST_LINE_END_Z := 274.0  # Past the M knuckle; wait for snow contact.
@@ -104,6 +105,8 @@ var line_practice: bool:
 	get: return _line_end_z > 0.0
 var jumps := JumpSession.new()
 var progress := Progress.new()
+var _progress_dirty := false
+var _challenge_notices: Array[String] = []
 var jump_card: JumpCard
 var jam := ParkJam.new()
 var jam_card: JamCard
@@ -184,6 +187,9 @@ var _rumble_on := false
 
 
 func _ready() -> void:
+	# Save earned progress on an actual window close. Freeing a test or
+	# preview scene alone must never write its simulated stats to a profile.
+	get_tree().root.close_requested.connect(_checkpoint_progress)
 	_parse_args()
 	# Load a replay before building the world so it builds only the right mode.
 	var replay: Replay = null
@@ -887,6 +893,7 @@ func _on_menu(id: String) -> void:
 		"quit_yes":
 			_end_recording()
 			_flush_replay_save()
+			_checkpoint_progress()
 			get_tree().quit()
 
 
@@ -898,13 +905,23 @@ func _counts() -> bool:
 func _announce(titles: Array[String]) -> void:
 	if titles.is_empty():
 		return
-	hud.replay_notice("CHALLENGE COMPLETE  ·  " + "  ·  ".join(titles).to_upper())
+	# Landing, trick and finish may unlock different goals in one simulation
+	# step. Display all of them together, rather than replacing the first.
+	if _challenge_notices.is_empty():
+		_show_challenges.call_deferred()
+	_challenge_notices.append_array(titles)
+
+
+func _show_challenges() -> void:
+	hud.replay_notice("CHALLENGE COMPLETE  ·  " + "  ·  ".join(_challenge_notices).to_upper())
+	_challenge_notices.clear()
 	# Chime just after the landing or finish sound instead of on top of it.
 	get_tree().create_timer(0.4).timeout.connect(func() -> void: sfx.play("bonus", -4.0, 1.2))
 
 
 ## Mid-run completions are saved straight away; finishes save anyway.
 func _announce_and_save(titles: Array[String]) -> void:
+	_progress_dirty = true  # A repeated trick can add stats without unlocking a challenge.
 	_announce(titles)
 	if not titles.is_empty():
 		_save_config()
@@ -983,7 +1000,7 @@ func _daily_seed() -> int:
 
 
 func _ghost_path() -> String:
-	return GHOST_PATH if not daily else "user://ghost_daily_%d_%s.bin" % [course_seed, RacePace.SAVE_KEY]
+	return GHOST_PATH if course_seed == CLASSIC_SEED else "user://ghost_daily_%d_%s.bin" % [course_seed, RacePace.SAVE_KEY]
 
 
 ## Swap the Race gates (not the mountain) and load that layout's records.
@@ -1011,7 +1028,8 @@ func _rebuild_course(layout: int) -> void:
 func _load_layout_records() -> void:
 	var cf := ConfigFile.new()
 	cf.load(SAVE_PATH)
-	if daily:
+	# During replay the recorded gates, not the title selection, own the comparison.
+	if course_seed != CLASSIC_SEED:
 		var same_day: bool = int(cf.get_value("daily", "seed", 0)) == course_seed
 		best_time = float(cf.get_value("daily", "best", -1.0)) if same_day else -1.0
 		pace.load_best(cf.get_value("daily", RacePace.SAVE_KEY, PackedFloat64Array()) if same_day else null)
@@ -1200,6 +1218,8 @@ func _end_recording(defer_write := false) -> void:
 	_rec = null
 	if run == null or run.length == 0 or _play != null:
 		return
+	if _progress_dirty:
+		_checkpoint_progress.call_deferred()
 	last_replay = run
 	if _practice and _record_path.is_empty():
 		return  # Practice has its own in-memory slot and F5 copies.
@@ -1272,11 +1292,18 @@ func start_replay(r: Replay) -> void:
 func _begin_playback(r: Replay) -> void:
 	var h := r.header
 	var layout := int(h.get("course_seed", CLASSIC_SEED))
-	var player_seed := course_seed
-	if mode == Mode.RACE and layout != course_seed:
-		_rebuild_course(layout)
 	_reset_run(float(h.get("first_line_end_z", 0.0)), int(h.get("jump_session", -1)), true,
 			clampi(int(h.get("jam_attempt", 0)), 0, ParkJam.TRIES))
+	var player_seed := course_seed
+	var race_refs := {}
+	if mode == Mode.RACE and layout != player_seed:
+		# A foreign recording can have a different number of gates. Give it
+		# its own comparisons rather than resizing the player's pace sheet.
+		race_refs = {"time": best_time, "pace": pace.best,
+			"track": ghost.track, "yaws": ghost.yaws}
+		_rebuild_course(layout)
+		_load_layout_records()
+		pace.begin(course.gates.size())
 	if jam.active:
 		jam.begin(jam.attempt, true, h.get("jam_reference", []), ParkJam.checked_route(h.get("jam_reference_route", "")), r)
 	# These are working state for recorded respawns, markers and view options,
@@ -1284,7 +1311,7 @@ func _begin_playback(r: Replay) -> void:
 	_replay_setup = {"speed": spawn_i, "switch": spawn_switch, "marker": has_marker,
 		"pos": marker_pos, "yaw": marker_yaw, "jumps": jump_log,
 		"hints": hud.hints_enabled, "blur": hud.blur_enabled, "quality": quality,
-		"seed": player_seed}
+		"seed": player_seed, "race_refs": race_refs}
 	jump_log = []
 	hud.set_jumps(jump_log)
 	# Files from before the speed-check update omit the physics revision.
@@ -1344,8 +1371,14 @@ func _restore_replay_setup() -> void:
 	if quality != _replay_setup.quality:
 		quality = _replay_setup.quality
 		_apply_quality()
-	if mode == Mode.RACE and int(_replay_setup.get("seed", course_seed)) != course_seed:
+	var refs: Dictionary = _replay_setup.race_refs
+	if not refs.is_empty():
+		# _rebuild_course also restores the seed when leaving to Park.
 		_rebuild_course(int(_replay_setup.seed))
+		best_time = refs.time
+		pace.best = refs.pace
+		ghost.track = refs.track
+		ghost.yaws = refs.yaws
 	_replay_setup.clear()
 
 
@@ -1553,8 +1586,9 @@ func _combo_points(name: String, points: int) -> int:
 
 func _on_crash() -> void:
 	respawn_t = -1.0
-	if _counts():
+	if state == State.RACE and _counts():
 		progress.on_crash()
+		_progress_dirty = true
 	if combo_n > 0:
 		hud.message("BAILED — COMBO LOST", Color(1.0, 0.5, 0.45), 1.8)
 	else:
@@ -1605,7 +1639,12 @@ func _on_trick(info: Dictionary) -> void:
 		if state == State.RACE and jumps.credit(info, res, _run_tick):
 			score = jumps.points
 		return
-	if String(res.name) == "" or state != State.RACE:
+	if state != State.RACE:
+		return
+	if mode == Mode.PARK and not bool(info.get("clean", true)) \
+			and (scoring_revision >= 3 or String(res.name) != ""):
+		_break_landing_combo(line_practice and skier.grounded and skier.pos.z >= _line_end_z)
+	if String(res.name) == "":
 		return
 	if mode == Mode.PARK:
 		# The first box counts on a landed exit, not just touching a rail.
@@ -1614,12 +1653,6 @@ func _on_trick(info: Dictionary) -> void:
 		# The finish chime owns a final touchdown. Keep the snow contact,
 		# but don't add a trick or combo tone on the same tick.
 		var at_finish := line_practice and skier.grounded and skier.pos.z >= _line_end_z
-		if not bool(info.get("clean", true)) and combo_n > 0:
-			# A sketchy landing breaks the chain; the saved trick starts a new one.
-			hud.message("SKETCHY — COMBO BROKEN", Color(1.0, 0.75, 0.3), 1.6)
-			_clear_combo()
-			if not at_finish:
-				sfx.play("miss", -9.0)
 		var earned := _combo_points(String(res.name), int(res.points))
 		combo_pts += earned
 		combo_n += 1
@@ -1664,6 +1697,10 @@ func lip_near(p: Vector3) -> float:
 
 
 func _on_jump_report(info: Dictionary) -> void:
+	# A touchdown is a physical event, not necessarily a named trick. Rail
+	# catches and bails aren't landings; watching a replay earns nothing.
+	if state == State.RACE and _counts() and info.result in ["clean", "sketchy"]:
+		_announce_and_save(progress.on_landing(float(info.air), info.result == "clean", mode == Mode.PARK))
 	# Pop timing against the lip, in seconds: negative is early (popped on
 	# the ramp), positive is late (popped after the skis left the lip).
 	var lip := lip_near(info.pos) if info.source == "ground" else NAN
@@ -1754,7 +1791,22 @@ func _on_rail_switchup(count: int) -> void:
 	sfx.play("bonus", -13.0, 1.25 + minf(0.08 * float(maxi(count - 1, 0)), 0.3))
 
 
-func _on_landed(impact: float, clean: bool) -> void:
+func _break_landing_combo(at_finish: bool) -> void:
+	if combo_n == 0:
+		return
+	hud.message("SKETCHY — COMBO BROKEN", Color(1.0, 0.75, 0.3), 1.6)
+	_clear_combo()
+	hud.combo(0, 0)
+	if not at_finish:
+		sfx.play("miss", -9.0)
+
+
+func _on_landed(impact: float, clean: bool, has_trick_report: bool) -> void:
+	# Short hops don't emit trick_done. Longer/rail landings break there
+	# after the contact sound and before a named trick starts a new chain.
+	if not has_trick_report and not clean and scoring_revision >= 3 and state == State.RACE and mode == Mode.PARK \
+			and not jumps.active and not jam.active:
+		_break_landing_combo(line_practice and skier.pos.z >= _line_end_z)
 	var k := clampf(impact / 15.0, 0.0, 1.0)
 	var w := 0.12 + 0.30 * k
 	var s := 0.10 + 0.50 * k
@@ -2376,7 +2428,6 @@ func _save_config() -> void:
 	if daily or not pace.best.is_empty():
 		changes.set_value(section, RacePace.SAVE_KEY, pace.best)
 	changes.set_value("park", "best", best_score)
-	progress.store(changes)
 	changes.set_value("jumps", "stamps", jumps.stamps)
 	changes.set_value("jumps", "best", jumps.best)
 	changes.set_value("jumps", "tries", jumps.tries)
@@ -2384,10 +2435,28 @@ func _save_config() -> void:
 	changes.set_value("settings", "speed_blur", hud.blur_enabled)
 	changes.set_value("settings", "hints", hud.hints_enabled)
 	changes.set_value("settings", "assist", assist)
-	_write_config.call_deferred(changes)
+	_write_config.call_deferred(changes, true)
 
 
-func _write_config(changes: ConfigFile) -> void:
+# An unfinished live run still owns the stats already shown in the menu.
+# Checkpoint only those stats when leaving; no per-trick disk I/O or PB update.
+func _checkpoint_progress() -> void:
+	if _progress_dirty:
+		_write_config(ConfigFile.new(), true)
+
+
+func _write_config(changes: ConfigFile, include_progress := false) -> void:
+	if include_progress:
+		# Lifetime totals only move forward. A queued settings/finish snapshot
+		# must never overwrite a newer run-exit checkpoint with older totals.
+		progress.store(changes)
+	# On a fresh profile there may not be a user directory yet.
+	var dir := ProjectSettings.globalize_path(SAVE_PATH).get_base_dir()
+	if not DirAccess.dir_exists_absolute(dir):
+		var mkerr := DirAccess.make_dir_recursive_absolute(dir)
+		if mkerr != OK:
+			push_error("Could not create Summit Line profile directory: " + error_string(mkerr))
+			return
 	# Merge rather than overwriting unrelated settings or old splits.
 	var cf := ConfigFile.new()
 	cf.load(SAVE_PATH)
@@ -2397,3 +2466,5 @@ func _write_config(changes: ConfigFile) -> void:
 	var err := cf.save(SAVE_PATH)
 	if err != OK:
 		push_error("Could not save Summit Line profile: " + error_string(err))
+	elif include_progress:
+		_progress_dirty = false
