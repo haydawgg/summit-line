@@ -238,7 +238,23 @@ var _pose_side := 0
 # Visual-only animation drivers (advanced on the fixed clock in _advance_pose).
 var _extend := 0.0       # takeoff leg/arm extension, rising then decaying
 var _extend_t := 9.0     # time since the last takeoff
-var _extend_amt := 0.6   # how explosive the last takeoff was
+var _extend_amt := 0.6   # nominal power for the original envelope
+var _crash_extend_amt := 0.6  # exact previous amplitude for deterministic crash seeds
+# Ground jumps have their own presentation envelope. Keep the original
+# extension for pumps, rail exits and repeatable crash seeds.
+const TAKEOFF_HANDOFF := 0.10
+var _takeoff_age := TAKEOFF_HANDOFF
+var _takeoff_overlap := 0.0
+var _takeoff_wind := 0.0
+var _takeoff_load := 0.0
+var _takeoff_basis_error := Quaternion.IDENTITY
+var _previous_takeoff_rotation := Quaternion.IDENTITY
+var _jump_pose_active := false
+var _jump_pose_age := 0.0
+var _jump_pose_peak := 0.0
+var _jump_pose_end := 0.0
+var _jump_pose_from := 0.0
+var _jump_pose_strength := 0.0
 var _lead := 0.0         # upper body leading (+) or checking (-) the spin, rad
 var _wrap := 0.0         # arms wrapping into the spin, -1..1
 var _head_yaw := 0.0     # head turned beyond the chest, rad
@@ -268,7 +284,9 @@ var _rail_leave_amp := 0.0
 var _rail_leave_side := 1.0
 var _land_eta := 9.0     # seconds until touchdown, refreshed ten times a second
 var _eta_t := 0.0
-var _pop_power := 0.0
+# Preserve the original extension amount when reconstructing crash poses
+# for existing replays. Never use this carry for displayed ground jumps.
+var _crash_pop_power := 0.0
 # Telemetry for the jump in progress.
 var _jump := {}
 var _takeoff_pop := -1.0
@@ -377,6 +395,7 @@ func step(dt: float) -> void:
 	_previous_focus = _display_focus()
 	if not is_crashed:
 		_previous_transform = _visual_transform()
+		_previous_takeoff_rotation = _takeoff_rotation()
 	_t += dt
 	_read_inputs(dt)
 	match state:
@@ -517,7 +536,7 @@ func _ground_basis() -> Basis:
 
 
 func _do_pop(c: float) -> void:
-	_pop_power = c
+	_crash_pop_power = c
 	popped.emit(c)
 	var imp := lerpf(POP_MIN, POP_MAX, c)
 	match state:
@@ -532,7 +551,7 @@ func _do_pop(c: float) -> void:
 			if c >= TRANSFER_CHARGE and _lx >= TRANSFER_STICK and transfer_window():
 				vel += _rail_dir.cross(Vector3.UP).normalized() * TRANSFER_PUSH
 				_pending_rail["transfer_target"] = rails[rail_i].transfer_to
-			_leave_rail(true)
+			_leave_rail(true, c)
 		St.AIR:
 			if _since_ground < COYOTE:
 				vel += ground_n * imp
@@ -544,6 +563,8 @@ func _do_pop(c: float) -> void:
 				var keep := ang_mom - _neutral_L
 				ang_mom = keep
 				_add_neutral_rotation(I)
+				# The impulse belongs to this jump, not the next natural lip.
+				_start_jump_pose(c, time_to_land(), _jump_extension())
 
 
 # ---------------------------------------------------------------- ground --
@@ -660,6 +681,8 @@ func _step_ground(dt: float) -> void:
 		vel += push_dir * (_pump * PUMP_GAIN)
 		_extend_t = 0.0
 		_extend_amt = 0.35 + 0.4 * power
+		_crash_extend_amt = _extend_amt
+		_jump_pose_active = false
 		pumped.emit(power)
 		_pump = 0.0
 		_pump_armed = false
@@ -714,6 +737,8 @@ func _finish_butter() -> void:
 
 
 func _takeoff() -> void:
+	var departure := _pose_transform().basis
+	var charge := maxf(0.0, _takeoff_pop)
 	if butter_t > 0.0:
 		_finish_butter()
 	state = St.AIR
@@ -727,6 +752,13 @@ func _takeoff() -> void:
 	var twist := 0.0 if _coil_fired else wind
 	if twist != 0.0:
 		body_basis = Basis(body_basis.y, -twist * HOLD_TWIST) * body_basis
+	# Leave the rendered root in the snow pose, then let the physical spin
+	# carry it forward without the instantaneous jump into the held twist.
+	_takeoff_basis_error = (departure * body_basis.transposed()).get_rotation_quaternion()
+	_takeoff_wind = wind
+	_takeoff_load = _coil_w
+	_takeoff_age = 0.0
+	_takeoff_overlap = 1.0
 	var cork := clampf(absf(spin_amt) * 2.0, 0.0, 1.0)
 	var w_body := Vector3(_ry * FLIP_OPEN, -spin_amt * SPIN_OPEN + _ground_yaw_rate * 0.7, _lx * ROLL_OPEN * cork)
 	ang_mom = body_basis * (I * w_body)
@@ -749,10 +781,12 @@ func _takeoff() -> void:
 	_coil_fired = false
 	_coil_fire_z = NAN
 	_extend_t = 0.0
-	_extend_amt = 0.55 + 0.45 * _pop_power
-	_pop_power = 0.0
+	_extend_amt = 0.55 + 0.45 * charge
+	_crash_extend_amt = 0.55 + 0.45 * _crash_pop_power
+	_crash_pop_power = 0.0
 	_land_eta = time_to_land()
 	_eta_t = 0.1
+	_start_jump_pose(charge, _land_eta)
 	took_off.emit()
 
 
@@ -1201,6 +1235,10 @@ func _try_rail() -> bool:
 			grab_name = ""
 			spot = 0.0
 			state = St.RAIL
+			if _takeoff_age == 0.0:
+				# Same-tick catches never showed an airborne pose to blend.
+				_takeoff_overlap = 0.0
+				_jump_pose_active = false
 			rail_i = i
 			rail_t = t
 			rail_speed = rs
@@ -1345,13 +1383,15 @@ func _rail_basis() -> Basis:
 	return Basis(_rail_dir, rail_bal) * Basis(left, Vector3.UP, hdir)
 
 
-func _leave_rail(popped: bool) -> void:
-	var pop_c := _pop_power
+func _leave_rail(popped: bool, charge := 0.0) -> void:
+	var pop_c := _crash_pop_power
 	_rail_exit_t = 0.16 if popped else 0.28
 	if popped:
+		_jump_pose_active = false
 		_extend_t = 0.0
-		_extend_amt = 0.45 + 0.4 * _pop_power
-	_pop_power = 0.0
+		_extend_amt = 0.45 + 0.4 * charge
+		_crash_extend_amt = 0.45 + 0.4 * _crash_pop_power
+	_crash_pop_power = 0.0
 	cancel_pop()
 	_neutral_L = Vector3.ZERO
 	state = St.AIR
@@ -1487,6 +1527,18 @@ func respawn(p: Vector3, new_yaw: float, spd: float, switch := false) -> void:
 	_land_last = 0.0
 	_rail_absorb = 0.0
 	_ext_pose = 0.0
+	_takeoff_age = TAKEOFF_HANDOFF
+	_takeoff_overlap = 0.0
+	_takeoff_wind = 0.0
+	_takeoff_load = 0.0
+	_takeoff_basis_error = Quaternion.IDENTITY
+	_previous_takeoff_rotation = Quaternion.IDENTITY
+	_jump_pose_active = false
+	_jump_pose_age = 0.0
+	_jump_pose_peak = 0.0
+	_jump_pose_end = 0.0
+	_jump_pose_from = 0.0
+	_jump_pose_strength = 0.0
 	_cheer_pose_t = -1.0
 	_cheer_fade = 1.0
 	_elbow_dir_l = Vector3(0.75, -0.43, 0.47).normalized()
@@ -1541,7 +1593,7 @@ func respawn(p: Vector3, new_yaw: float, spd: float, switch := false) -> void:
 	_rail_leave_t = 9.0
 	_rail_leave_amp = 0.0
 	_rail_leave_side = 1.0
-	_pop_power = 0.0
+	_crash_pop_power = 0.0
 	spot = 0.0
 	_wake.clear()
 	spray.emitting = false
@@ -2172,6 +2224,35 @@ func _visual_transform() -> Transform3D:
 	return xf
 
 
+func _takeoff_rotation() -> Quaternion:
+	return Quaternion.IDENTITY.slerp(_takeoff_basis_error, _takeoff_overlap) if _takeoff_overlap > 0.0 else Quaternion.IDENTITY
+
+
+## A quick pulse for a tap, a larger drive for a charged jump. Short air
+## gives the knees time to settle before contact. An accepted late pop
+## takes over from the current weight, with no hard reset mid-flight.
+func _start_jump_pose(charge: float, eta: float, from := 0.0) -> void:
+	var window := maxf(0.04, eta)
+	var room := smoothstep(0.35, 0.9, window)
+	_jump_pose_active = true
+	_jump_pose_age = 0.0
+	_jump_pose_peak = minf(window * 0.28, lerpf(0.042, 0.105, room * lerpf(0.5, 1.0, charge)))
+	_jump_pose_end = minf(window * 0.76, lerpf(0.23, 0.42, room))
+	_jump_pose_from = from
+	# No strong kick over a tiny terrain seam, even if it starts a jump.
+	_jump_pose_strength = lerpf(0.55, 1.0, charge) * smoothstep(0.025, 0.16, window)
+
+
+func _jump_extension() -> float:
+	if not _jump_pose_active or _jump_pose_age >= _jump_pose_end:
+		return 0.0
+	if _jump_pose_age < _jump_pose_peak:
+		return lerpf(_jump_pose_from, 0.91 * _jump_pose_strength,
+				smoothstep(0.0, _jump_pose_peak, _jump_pose_age))
+	return (0.91 * _jump_pose_strength if _jump_pose_peak > 0.0 else _jump_pose_from) \
+			* (1.0 - smoothstep(_jump_pose_peak, _jump_pose_end, _jump_pose_age))
+
+
 # Crouch sets COM height at takeoff. Keep all pose drivers on the same
 # fixed clock, including those used to construct the crash skeleton.
 func _advance_pose(delta: float) -> void:
@@ -2219,9 +2300,22 @@ func _advance_pose(delta: float) -> void:
 	# was the wind-up), then the body settles into its flight shape.
 	_extend_t += delta
 	_extend = smoothstep(0.0, 0.09, _extend_t) * (1.0 - smoothstep(0.09, 0.42, _extend_t))
-	# A softer attack on the visual extension so the arms sweep up instead of
-	# whipping in three frames; the gameplay driver _extend is untouched.
+	# Keep the original envelope for the crash pose and non-jump pushes.
 	_ext_pose = lerpf(_ext_pose, _extend, 1.0 - exp(-15.0 * delta))
+	if _takeoff_overlap > 0.0:
+		_takeoff_age += delta
+		_takeoff_overlap = 1.0 - smoothstep(0.0, TAKEOFF_HANDOFF, _takeoff_age)
+	if _jump_pose_active:
+		if not airborne and _jump_pose_peak > 0.0:
+			# Terrain can end a hop before the estimate. Ease the remaining
+			# push into absorption rather than dropping it or finishing in snow.
+			_jump_pose_from = _jump_extension()
+			_jump_pose_age = 0.0
+			_jump_pose_peak = 0.0
+			_jump_pose_end = 0.07
+		_jump_pose_age = minf(_jump_pose_age + delta, _jump_pose_end)
+		if on_rail and _jump_pose_age >= _jump_pose_end:
+			_jump_pose_active = false
 	# Shifty swings the skis; the upper body counters to keep facing the fall line.
 	_shift = lerpf(_shift, shifty_amt * 1.2 if airborne else 0.0, 1.0 - exp(-12.0 * delta))
 	# Spins: shoulders and head lead, arms wrap in; spotting opens the arms and
@@ -2432,6 +2526,10 @@ func update_visual(alpha := 1.0, delta := 1.0 / 60.0, crash_seed := false) -> vo
 		_visual_ragdoll(alpha)
 		return
 	global_transform = _previous_transform.interpolate_with(_visual_transform(), alpha)
+	if not crash_seed and (_takeoff_overlap > 0.0 or _previous_takeoff_rotation != Quaternion.IDENTITY):
+		var xf := global_transform
+		xf.basis = Basis(_previous_takeoff_rotation.slerp(_takeoff_rotation(), alpha)) * xf.basis
+		global_transform = xf
 	var b_ang := butter * 0.24 if state == St.GROUND else 0.0
 	var piv_pt := Vector3(0, 0, 0.75 * signf(butter)) if absf(butter) > 0.01 else Vector3.ZERO
 	var rot := Basis(Vector3.RIGHT, b_ang)
@@ -2596,12 +2694,28 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 	var air := smoothstep(0.0, 1.0, _air_weight)
 	var grip := smoothstep(0.0, 1.0, _grab_weight)
 	var tail := _pose_grab == "Tail" or _pose_grab == "Blunt"
-	var ext := smoothstep(0.0, 1.0, _ext_pose) * _extend_amt * (1.0 - grip)
+	var display := mode != PosePass.CRASH
+	var ext := smoothstep(0.0, 1.0, _ext_pose) * (_extend_amt if display else _crash_extend_amt)
+	if display and _jump_pose_active:
+		# Let the legs stay under the torso during a spin instead of
+		# fighting the wrap with the full straight jump silhouette.
+		var spin := smoothstep(1.5, 4.0, absf(_wy))
+		var flip_tuck := smoothstep(0.55, 0.95, tuck_s) * smoothstep(1.4, 3.0, absf(_wx))
+		var drive := _jump_extension() * (1.0 - _brace) * lerpf(1.0, 0.46, spin)
+		if on_rail:
+			# Keep the moving stance at the catch, then return to the
+			# previous rail pose as its absorption takes over.
+			ext = lerpf(_jump_pose_from, ext, smoothstep(0.0, _jump_pose_end, _jump_pose_age))
+		else:
+			ext = lerpf(drive, ext, flip_tuck)
+	ext *= 1.0 - grip
 	var push := smoothstep(0.0, 1.0, _push_w) * (1.0 - air)
 	var still := smoothstep(0.0, 1.0, _still) * (1.0 - air)
 	# Spin coil: the torso is twisted by `twist`; the arms wrap and the knees dip
 	# to show the load before it is released.
-	var coil := clampf(absf(wind) - 0.06, 0.0, 1.0) * (1.0 - air) * (1.0 if grounded else 0.0) * (1.0 - grip)
+	var ground_pose := 1.0 if grounded else (_takeoff_overlap if display and airborne else 0.0)
+	var pose_wind := _takeoff_wind if display and not grounded else wind
+	var coil := clampf(absf(pose_wind) - 0.06, 0.0, 1.0) * (1.0 - air) * ground_pose * (1.0 - grip)
 	var antic := _rail_antic * (1.0 - grip)
 	var rail_e := clampf(_rail_absorb, 0.0, 1.2)
 	var rail_w := smoothstep(0.0, 1.0, _rail_w)
@@ -2622,7 +2736,7 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 	var it := _t + _idle_t
 	# Athletic stance when moving: ankles and knees flexed, deeper through
 	# each turn and rising between them. (crouch itself feeds the physics.)
-	var moving := (1.0 if grounded else 0.0) * (1.0 - still) * clampf(speed / 4.0, 0.0, 1.0)
+	var moving := ground_pose * (1.0 - still) * clampf(speed / 4.0, 0.0, 1.0)
 	var c := maxf(crouch, lerpf(crouch, 0.4 + 0.32 * absf(clampf(lean, -1.0, 1.0)), moving))
 	c = lerpf(lerpf(lerpf(c, 0.5, push), -0.1, ext), 1.28, grip)
 	var tuck := tuck_s * (1.0 - air) * (1.0 - push)
@@ -2838,17 +2952,26 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 		else:
 			hand_r += plant
 	# Loading a pop: arms swing back as the legs sink, ready to drive up.
-	var load := _coil_w * (1.0 - air)
+	var load := _coil_w
+	if display and airborne:
+		load = lerpf(load, _takeoff_load, _takeoff_overlap)
+	load *= 1.0 - air
 	hand_l += Vector3(0.05, -0.12, -0.40) * load
 	hand_r += Vector3(-0.05, -0.12, -0.40) * load
 	# Coil: the leading arm wraps across the body, the trailing arm opens out.
 	if coil > 0.0:
-		if wind > 0.0:
+		if pose_wind > 0.0:
 			hand_l += Vector3(-0.14, 0.08, 0.08) * coil
 			hand_r += Vector3(-0.10, 0.14, -0.10) * coil
 		else:
 			hand_r += Vector3(0.14, 0.08, 0.08) * coil
 			hand_l += Vector3(0.10, 0.14, -0.10) * coil
+	# Follow through from the wind-up around the knees, not across them.
+	if display and airborne and _takeoff_overlap > 0.0:
+		var arc_out := 0.08 * smoothstep(0.15, 0.9, absf(_takeoff_wind)) \
+				* smoothstep(0.0, 0.035, _takeoff_age) * _takeoff_overlap * (1.0 - grip)
+		hand_l.x += arc_out
+		hand_r.x -= arc_out
 	# Rail approach: the line-side hand reaches toward the rail, the other arm
 	# opens for balance and the eyes find the line.
 	if antic > 0.0:
@@ -2951,7 +3074,7 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 		else:
 			sh_l -= side_v * 0.024 * grip
 	if coil > 0.0:
-		if wind > 0.0:
+		if pose_wind > 0.0:
 			sh_l += side_v * 0.014 * coil
 			sh_r -= spine * 0.01 * coil
 		else:
@@ -3059,9 +3182,12 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 	# shoulders instead of folding both elbows halfway through the drive.
 	# ground_n stays at the launch normal in flight. A flat hop or roll-off
 	# keeps the quiet carry; reaching for a ski at takeoff skips the sweep.
-	if mode != PosePass.CRASH and airborne and air_t < 0.44:
-		var drive := smoothstep(0.0, 0.12, -ground_n.z) * smoothstep(0.55, 1.0, _extend_amt)
+	if display and airborne and air_t < 0.44:
+		var power := _jump_pose_strength if _jump_pose_active else _extend_amt
+		var drive := smoothstep(0.0, 0.12, -ground_n.z) * smoothstep(0.55, 1.0, power)
 		drive *= smoothstep(0.0, 0.18, _air_weight - 2.0 * _grab_weight) * (1.0 - smoothstep(0.18, 0.44, air_t))
+		if _jump_pose_active:
+			drive *= smoothstep(0.0, 0.032, _jump_pose_age) * (1.0 - _brace)
 		drive *= (1.0 - smoothstep(0.0, 0.28, _grab_weight)) * (1.0 - tuck_s)
 		drive *= 1.0 - smoothstep(0.4, 2.0, maxf(absf(_wx), absf(_wy)))
 		if drive > 0.0:
