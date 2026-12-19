@@ -1,0 +1,9 @@
+press,sample_hz,pose_join,baseline_cm,candidate_cm
+nose,60,Liftoff,49.5900,7.5968
+nose,60,Touchdown,37.4216,3.4819
+nose,240,Liftoff,56.8662,1.0286
+nose,240,Touchdown,38.0641,1.8538
+tail,60,Liftoff,34.0432,7.5968
+tail,60,Touchdown,31.2812,3.8010
+tail,240,Liftoff,41.5757,1.0286
+tail,240,Touchdown,32.5241,1.8545

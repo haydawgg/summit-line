@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="522" viewBox="0 0 840 522" role="img" aria-labelledby="title desc">
+<title id="title">A smaller snap entering and leaving a Park press pop</title>
+<desc id="desc">Measured 60 Hz rider-local hand movement on the frame of liftoff and touchdown, before and after the animation blend.</desc>
+<rect x="0" y="0" width="840" height="522" rx="16" fill="#0f2033"/>
+<text x="32" y="52" font-family="system-ui, sans-serif" font-size="36" fill="#f5fbff" font-weight="750">A smoother press pop</text>
+<text x="32" y="85" font-family="system-ui, sans-serif" font-size="18" fill="#d8e8f5" font-weight="400">Same Park input, measured in the actual rider rig at 60 Hz</text>
+<rect x="34" y="110" width="18" height="13" rx="4" fill="#f5b987"/>
+<text x="59" y="122" font-family="system-ui, sans-serif" font-size="16" fill="#d8e8f5" font-weight="400">Before</text>
+<rect x="150" y="110" width="18" height="13" rx="4" fill="#65e0cd"/>
+<text x="175" y="122" font-family="system-ui, sans-serif" font-size="16" fill="#d8e8f5" font-weight="400">With blend</text>
+<line x1="210.0" y1="154" x2="210.0" y2="434" stroke="#314961" stroke-width="1"/>
+<text x="203.0" y="457" font-family="system-ui, sans-serif" font-size="15" fill="#c7d9e9" font-weight="400">0</text>
+<line x1="301.0" y1="154" x2="301.0" y2="434" stroke="#314961" stroke-width="1"/>
+<text x="294.0" y="457" font-family="system-ui, sans-serif" font-size="15" fill="#c7d9e9" font-weight="400">10</text>
+<line x1="392.0" y1="154" x2="392.0" y2="434" stroke="#314961" stroke-width="1"/>
+<text x="385.0" y="457" font-family="system-ui, sans-serif" font-size="15" fill="#c7d9e9" font-weight="400">20</text>
+<line x1="483.0" y1="154" x2="483.0" y2="434" stroke="#314961" stroke-width="1"/>
+<text x="476.0" y="457" font-family="system-ui, sans-serif" font-size="15" fill="#c7d9e9" font-weight="400">30</text>
+<line x1="574.0" y1="154" x2="574.0" y2="434" stroke="#314961" stroke-width="1"/>
+<text x="567.0" y="457" font-family="system-ui, sans-serif" font-size="15" fill="#c7d9e9" font-weight="400">40</text>
+<line x1="665.0" y1="154" x2="665.0" y2="434" stroke="#314961" stroke-width="1"/>
+<text x="658.0" y="457" font-family="system-ui, sans-serif" font-size="15" fill="#c7d9e9" font-weight="400">50</text>
+<line x1="756.0" y1="154" x2="756.0" y2="434" stroke="#314961" stroke-width="1"/>
+<text x="749.0" y="457" font-family="system-ui, sans-serif" font-size="15" fill="#c7d9e9" font-weight="400">60</text>
+<text x="34" y="185" font-family="system-ui, sans-serif" font-size="17" fill="#d8e8f5" font-weight="400">Nose  /  Liftoff</text>
+<rect x="210" y="160" width="451.27" height="16" rx="4" fill="#f5b987"/>
+<text x="669.269" y="174" font-family="system-ui, sans-serif" font-size="15" fill="#f5fbff" font-weight="650">49.6</text>
+<rect x="210" y="183" width="69.13" height="16" rx="4" fill="#65e0cd"/>
+<text x="287.13088" y="197" font-family="system-ui, sans-serif" font-size="15" fill="#f5fbff" font-weight="650">7.6</text>
+<text x="34" y="250" font-family="system-ui, sans-serif" font-size="17" fill="#d8e8f5" font-weight="400">Nose  /  Touchdown</text>
+<rect x="210" y="225" width="340.54" height="16" rx="4" fill="#f5b987"/>
+<text x="558.53656" y="239" font-family="system-ui, sans-serif" font-size="15" fill="#f5fbff" font-weight="650">37.4</text>
+<rect x="210" y="248" width="31.69" height="16" rx="4" fill="#65e0cd"/>
+<text x="249.68529" y="262" font-family="system-ui, sans-serif" font-size="15" fill="#f5fbff" font-weight="650">3.5</text>
+<text x="34" y="315" font-family="system-ui, sans-serif" font-size="17" fill="#d8e8f5" font-weight="400">Tail  /  Liftoff</text>
+<rect x="210" y="290" width="309.79" height="16" rx="4" fill="#f5b987"/>
+<text x="527.79312" y="304" font-family="system-ui, sans-serif" font-size="15" fill="#f5fbff" font-weight="650">34.0</text>
+<rect x="210" y="313" width="69.13" height="16" rx="4" fill="#65e0cd"/>
+<text x="287.13088" y="327" font-family="system-ui, sans-serif" font-size="15" fill="#f5fbff" font-weight="650">7.6</text>
+<text x="34" y="380" font-family="system-ui, sans-serif" font-size="17" fill="#d8e8f5" font-weight="400">Tail  /  Touchdown</text>
+<rect x="210" y="355" width="284.66" height="16" rx="4" fill="#f5b987"/>
+<text x="502.65891999999997" y="369" font-family="system-ui, sans-serif" font-size="15" fill="#f5fbff" font-weight="650">31.3</text>
+<rect x="210" y="378" width="34.59" height="16" rx="4" fill="#65e0cd"/>
+<text x="252.5891" y="392" font-family="system-ui, sans-serif" font-size="15" fill="#f5fbff" font-weight="650">3.8</text>
+<text x="210" y="488" font-family="system-ui, sans-serif" font-size="16" fill="#c7d9e9" font-weight="400">Larger wrist’s one-frame movement in rider-local space (cm)</text>
+</svg>

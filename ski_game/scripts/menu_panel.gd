@@ -11,6 +11,9 @@ signal setting(id: String, dir: int)
 
 const ACCENT := Color(1.0, 0.85, 0.3)
 const INK := Color(0.03, 0.07, 0.14, 0.97)
+const SETTINGS_WIDTH := 640.0
+const SETTINGS_MARGIN := 24.0
+const SETTINGS_ROW_HEIGHT := 40.0
 const PAUSE_ITEMS := [
 	["resume", "RESUME"], ["watch", "WATCH REPLAY"], ["save", "SAVE REPLAY"],
 	["settings", "SETTINGS"], ["title", "QUIT TO TITLE"], ["quit", "QUIT GAME"]]
@@ -47,6 +50,10 @@ var _confirm: Control
 var _confirm_no: Button
 var _title_menu: Control
 var _settings: Control
+var _settings_column: VBoxContainer
+var _settings_scroll: ScrollContainer
+var _settings_rows: VBoxContainer
+var _settings_back: Button
 var _info: Control
 var _info_title: Label
 var _info_lines: VBoxContainer
@@ -57,7 +64,9 @@ var _rows := {}
 func setup(font: Font, bold: Font) -> void:
 	_font = font
 	_bold = bold
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	# Already in the tree: changing anchors alone would preserve the old
+	# zero rect with negative offsets instead of filling the viewport.
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_build_title_menu()
 	_build_settings()
@@ -106,19 +115,19 @@ func _box(color: Color, pad := 18.0) -> StyleBoxFlat:
 func _overlay(title: String) -> VBoxContainer:
 	var shade := ColorRect.new()
 	shade.color = Color(0.0, 0.02, 0.06, 0.72)
-	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
 	shade.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(shade)
+	shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var panel := PanelContainer.new()
 	var style := _box(INK, 40.0)
 	style.set_corner_radius_all(14)
 	style.content_margin_top = 28
 	style.content_margin_bottom = 28
 	panel.add_theme_stylebox_override("panel", style)
-	panel.set_anchors_preset(Control.PRESET_CENTER)
 	panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	panel.grow_vertical = Control.GROW_DIRECTION_BOTH
 	shade.add_child(panel)
+	panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 16)
 	panel.add_child(v)
@@ -169,10 +178,19 @@ func _build_title_menu() -> void:
 
 func _build_settings() -> void:
 	var v := _overlay("SETTINGS")
+	_settings_column = v
 	v.add_theme_constant_override("separation", 6)
+	_settings_scroll = ScrollContainer.new()
+	_settings_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_settings_scroll.follow_focus = true
+	v.add_child(_settings_scroll)
+	_settings_rows = VBoxContainer.new()
+	_settings_rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_rows.add_theme_constant_override("separation", 6)
+	_settings_scroll.add_child(_settings_rows)
 	for item in SETTINGS:
 		var row := SettingRow.new()
-		row.custom_minimum_size = Vector2(640, 40)
+		row.custom_minimum_size.y = SETTINGS_ROW_HEIGHT
 		_style(row, 19)
 		var id: String = item[0]
 		row.adjust.connect(func(dir: int): setting.emit(id, dir))
@@ -184,11 +202,45 @@ func _build_settings() -> void:
 		# The labels follow the button's highlight like its own text would.
 		row.focus_entered.connect(func(): name.modulate = INK; value.modulate = INK)
 		row.focus_exited.connect(func(): name.modulate = Color.WHITE; value.modulate = Color.WHITE)
-		v.add_child(row)
+		_settings_rows.add_child(row)
 		_rows[id] = [row, value]
-	v.add_child(make_button("BACK", "back", 20))
+	_settings_back = make_button("BACK", "back", 20)
+	v.add_child(_settings_back)
 	_hint(v, "←  →  change        A / ENTER   next value        ESC / B   back")
 	_settings = _layer(v)
+	_settings.resized.connect(_refit_settings)
+
+
+## Keep the header and back button fixed, letting only the rows scroll.
+## No scrollbar or smaller text at the authored size.
+func _refit_settings() -> void:
+	if not _settings.visible:
+		return
+	var panel := _settings_column.get_parent() as PanelContainer
+	var chrome := panel.get_theme_stylebox("panel").get_minimum_size().y
+	chrome += _settings_column.get_theme_constant("separation") * (_settings_column.get_child_count() - 1)
+	for child: Control in _settings_column.get_children():
+		if child != _settings_scroll:
+			chrome += child.get_combined_minimum_size().y
+	var available := maxf(SETTINGS_ROW_HEIGHT, floorf(_settings.size.y - chrome - SETTINGS_MARGIN * 2.0))
+	_settings_scroll.custom_minimum_size = Vector2(SETTINGS_WIDTH,
+			minf(available, _settings_rows.get_combined_minimum_size().y))
+	panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	var focus := get_viewport().gui_get_focus_owner()
+	if is_instance_valid(focus) and _settings_scroll.is_ancestor_of(focus):
+		_settings_scroll.ensure_control_visible.call_deferred(focus)
+
+
+## The panel under Settings can still be visible; never give it navigation.
+func _link_settings_focus(rows: Array[Control]) -> void:
+	for i in rows.size():
+		var row := rows[i]
+		row.focus_neighbor_top = row.get_path_to(rows[maxi(0, i - 1)])
+		row.focus_neighbor_bottom = row.get_path_to(rows[mini(i + 1, rows.size() - 1)])
+		row.focus_neighbor_left = NodePath(".")
+		row.focus_neighbor_right = NodePath(".")
+		row.focus_previous = row.get_path_to(rows[posmod(i - 1, rows.size())])
+		row.focus_next = row.get_path_to(rows[posmod(i + 1, rows.size())])
 
 
 func _row_label(text: String, align: HorizontalAlignment) -> Label:
@@ -293,7 +345,15 @@ func open_title_menu() -> void:
 
 func open_settings(values: Dictionary) -> void:
 	refresh_settings(values)
-	_open(_settings, _rows[SETTINGS[0][0]][0])
+	_settings_scroll.scroll_vertical = 0
+	var first: Control = _settings_back
+	for item in SETTINGS:
+		var row: Control = _rows[item[0]][0]
+		if row.visible:
+			first = row
+			break
+	_open(_settings, first)
+	_refit_settings()
 
 
 func settings_open() -> bool:
@@ -301,8 +361,14 @@ func settings_open() -> bool:
 
 
 func refresh_settings(values: Dictionary) -> void:
-	for id in _rows:
+	var focusable: Array[Control] = []
+	for item in SETTINGS:
+		var id: String = item[0]
 		var row: Button = _rows[id][0]
 		row.visible = values.has(id)
-		if values.has(id):
+		if row.visible:
 			(_rows[id][1] as Label).text = "◀   %s   ▶" % values[id]
+			focusable.append(row)
+	focusable.append(_settings_back)
+	_link_settings_focus(focusable)
+	_refit_settings()

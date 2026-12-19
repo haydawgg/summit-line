@@ -337,6 +337,8 @@ var _plant_fixed := false
 var _plant_swing := 0.0      # visual sweep, including interrupted plants
 var _plant_reach := Vector3.ZERO
 var _edge_sign := 0.0
+var _press_pose := 0.0       # signed visual balance for nose/tail presses
+var _press_takeoff := 0.0
 var _push_w := 0.0           # double-pole push on the flat
 var _push_ph := 0.0
 var _still := 0.0            # standing still (idle life)
@@ -763,6 +765,7 @@ func _takeoff() -> void:
 		_takeoff_basis_error = (departure * body_basis.transposed()).get_rotation_quaternion()
 		_takeoff_wind = wind
 		_takeoff_load = _coil_w
+		_press_takeoff = _press_pose
 		_takeoff_age = 0.0
 		_takeoff_overlap = 1.0
 	var cork := clampf(absf(spin_amt) * 2.0, 0.0, 1.0)
@@ -1565,6 +1568,8 @@ func respawn(p: Vector3, new_yaw: float, spd: float, switch := false) -> void:
 	_plant_reach = Vector3.ZERO
 	_plant_fixed = false
 	_edge_sign = 0.0
+	_press_pose = 0.0
+	_press_takeoff = 0.0
 	_push_w = 0.0
 	_push_ph = 0.0
 	_still = 1.0 if spd < 0.3 else 0.0
@@ -2438,6 +2443,25 @@ func _advance_pose(delta: float) -> void:
 	# Once the hand has the ski, the rider pulls it into the tweak; it springs
 	# back as the grab is released.
 	_tweak = move_toward(_tweak, 1.0 if reaching and _grab_weight > 0.9 else 0.0, delta * (2.2 if reaching else 6.0))
+	_advance_press_pose(delta)
+
+
+func _advance_press_pose(delta: float) -> void:
+	if grounded:
+		var target := butter
+		if absf(_ly) <= 0.35 or butter * _ly < 0.0:
+			# Physical press is frozen in the air. Its stale value cannot
+			# throw the arms back out on landing without matching input.
+			target = clampf(target, minf(0.0, _press_pose), maxf(0.0, _press_pose))
+		# Follow the 5/s ground press exactly in a sustained turn; ease
+		# a new press into the landing if the stick is still held.
+		_press_pose = move_toward(_press_pose, target, 7.0 * delta)
+	elif airborne and _takeoff_overlap > 0.0 and _jump.get("source", "") == "ground":
+		# Release the visible press into the existing takeoff handoff.
+		# Start from what was actually drawn, and yield to early grabs.
+		_press_pose = _press_takeoff * _takeoff_overlap * (1.0 - smoothstep(0.0, 1.0, _grab_weight))
+	else:
+		_press_pose = 0.0
 
 
 ## Subtle, physically driven motion layered over the pose. Pose only:
@@ -2539,8 +2563,11 @@ func update_visual(alpha := 1.0, delta := 1.0 / 60.0, crash_seed := false) -> vo
 		var xf := global_transform
 		xf.basis = Basis(_previous_takeoff_rotation.slerp(_takeoff_rotation(), alpha)) * xf.basis
 		global_transform = xf
-	var b_ang := butter * 0.24 if state == St.GROUND else 0.0
-	var piv_pt := Vector3(0, 0, 0.75 * signf(butter)) if absf(butter) > 0.01 else Vector3.ZERO
+	var press := butter if grounded else 0.0
+	if not crash_seed and physics_revision >= FIXED_CRASH_POSE_REVISION:
+		press = _press_pose
+	var b_ang := press * 0.24
+	var piv_pt := Vector3(0, 0, 0.75 * signf(press)) if absf(press) > 0.01 else Vector3.ZERO
 	var rot := Basis(Vector3.RIGHT, b_ang)
 	pivot.transform = Transform3D(rot, piv_pt - rot * piv_pt)
 	body.transform = Transform3D.IDENTITY
@@ -3009,9 +3036,10 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 		else:
 			hand_l += Vector3(-0.18, 0.03, 0.05) * leave_a
 	# Butter: arms open wide to balance on the pressed tip or tail.
-	var bw := smoothstep(0.3, 0.8, absf(butter)) * (1.0 if grounded else 0.0)
+	var press := _press_pose if jump_presentation else (butter if grounded else 0.0)
+	var bw := smoothstep(0.3, 0.8, absf(press))
 	if bw > 0.0:
-		var by := 0.36 + 0.08 * signf(butter)
+		var by := 0.36 + 0.08 * signf(press)
 		hand_l = hand_l.lerp(hip + Vector3(0.58, by, 0.2), bw)
 		hand_r = hand_r.lerp(hip + Vector3(-0.58, by, 0.2), bw)
 	# Sketchy landing: arms windmill to catch the balance.

@@ -33,6 +33,15 @@ func _ready() -> void:
 	mouse_filter = MOUSE_FILTER_IGNORE
 
 
+## A new run can be on the same gate but against a different course's pace.
+func reset_for_run() -> void:
+	_gate = -1
+	_total = 0
+	show_line = false
+	_pulse = 0.0
+	queue_redraw()
+
+
 func follow(pace: RacePace, gates: Array[Dictionary], index: int, missed: int,
 		s: Skier, hints: bool, delta: float) -> void:
 	_total = gates.size()
@@ -81,6 +90,10 @@ func _line(text: String, y: float, size_px: int, color: Color, right := false, h
 			size.x - SIDE * 2.0, size_px, color)
 
 
+func _sector_caption() -> String:
+	return "SECTOR  %d / %d" % [RacePace.sector_for_gate(_total, _gate) + 1, RacePace.SECTORS]
+
+
 func _draw() -> void:
 	if _total <= 0:
 		return
@@ -115,7 +128,7 @@ func _draw() -> void:
 	# One tick per gate. Bigger gaps mark the four timing sectors.
 	var w := (width - (_total - 1) * 2.0 - (RacePace.SECTORS - 1) * 6.0) / _total
 	for i in _total:
-		var x := SIDE + i * (w + 2.0) + 6.0 * (i * RacePace.SECTORS / _total)
+		var x := SIDE + i * (w + 2.0) + 6.0 * RacePace.sector_for_gate(_total, i)
 		var c := Color(1, 1, 1, 0.18)
 		if i < _marks.size():
 			c = ICE if _marks[i] == 0 else CORAL
@@ -129,5 +142,5 @@ func _draw() -> void:
 		draw_rect(highlight, Color(caption_tint, 0.22 * _pulse / BEAT))
 	_line(_split, y + 45, 26, _tint, false, true)
 	_line(_caption, y + 44, 20, caption_tint, true)
-	_line("SECTOR  %d / %d" % [mini(_gate, _total - 1) * RacePace.SECTORS / _total + 1, RacePace.SECTORS], y + 70, 17, MUTED)
+	_line(_sector_caption(), y + 70, 17, MUTED)
 	_line("%d MISSED" % _missed, y + 70, 17, MUTED if _missed == 0 else CORAL, true)
