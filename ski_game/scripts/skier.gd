@@ -63,6 +63,7 @@ const AIR_TORQUE := Vector3(5.0, 1.2, 3.0)
 const ROLL_TORQUE := 1.5   # subtle left-stick body roll in the air (not during grabs)
 const POP_MIN := 1.3
 const POP_MAX := 4.3
+const POP_RELEASE := 0.12  # sampled pop channels below this have been released
 const COYOTE := 0.1
 const RAIL_MAGNET := 0.32
 const RAIL_MAX_ENTRY := 62.0  # degrees off the rail line before it catches an edge
@@ -463,7 +464,7 @@ func cancel_pop() -> void:
 	_pop_hold = 0.0
 	_pop_peak = 0.0
 	pop_charge = 0.0
-	_pop_blocked = in_pop >= 0.12
+	_pop_blocked = in_pop >= POP_RELEASE
 
 
 func _read_inputs(dt: float) -> void:
@@ -500,7 +501,7 @@ func _read_inputs(dt: float) -> void:
 		return
 	var p := in_pop
 	if _pop_blocked:
-		_pop_blocked = p >= 0.12
+		_pop_blocked = p >= POP_RELEASE
 		return
 	if p > 0.22 and not airborne:
 		if not _pop_held:
@@ -510,7 +511,7 @@ func _read_inputs(dt: float) -> void:
 		_pop_hold += dt
 		_pop_peak = maxf(_pop_peak, p)
 		pop_charge = clampf(_pop_hold / 0.38, 0.0, 1.0) * _pop_peak
-	elif _pop_held and p < 0.12:
+	elif _pop_held and p < POP_RELEASE:
 		var charge := pop_charge
 		cancel_pop()
 		_do_pop(charge)

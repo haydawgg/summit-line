@@ -20,6 +20,7 @@ const SCORING_REVISION := 3
 const REPEAT_DECAY := 0.5
 const COMBO_MULT_CAP := 10
 const FIRST_LINE_END_Z := 274.0  # Past the M knuckle; wait for snow contact.
+const FIRST_LINE_DECK_JUDGING := 2  # Unversioned First Line replays used lip proximity.
 const DEFAULT_SPAWN := 2
 const SPAWN_SPEEDS := [0.0, 4.0, 8.0, 12.0, 16.0]
 const ASSIST_NAMES := ["PRO", "NORMAL", "EASY"]
@@ -178,6 +179,7 @@ var _pad := Pad.new(-1)
 var _using_pad := false
 var _pad_charging := false
 var _rail_tap_pending := false
+var _window_unfocused := false
 # Gamepad rumble: short event pulses over a gentle continuous grip/rail buzz.
 var _rumble_pw := 0.0
 var _rumble_ps := 0.0
@@ -187,9 +189,11 @@ var _rumble_on := false
 
 
 func _ready() -> void:
-	# Save earned progress on an actual window close. Freeing a test or
-	# preview scene alone must never write its simulated stats to a profile.
-	get_tree().root.close_requested.connect(_checkpoint_progress)
+	# Both explicit exit paths seal a live take before its scene is freed.
+	# Freeing a preview or test scene alone must not write any player files.
+	get_tree().root.close_requested.connect(_checkpoint_exit)
+	get_window().focus_exited.connect(_window_focus_lost)
+	get_window().focus_entered.connect(func(): _window_unfocused = false)
 	_parse_args()
 	# Load a replay before building the world so it builds only the right mode.
 	var replay: Replay = null
@@ -511,6 +515,31 @@ func _pad_connection_changed(device: int, connected: bool) -> void:
 			_set_paused(true)
 	_pad_charging = false
 	_using_pad = false
+
+
+## Losing window focus must not ski the next few metres, let a race clock
+## run, or interpret the platform's release of held input as a deliberate pop.
+## A replay is a spectator action; leave it (and automated captures) alone.
+func _window_focus_lost() -> void:
+	_window_unfocused = true
+	if autopilot or _switching or _play != null or state not in [State.COUNTDOWN, State.RACE]:
+		return
+	if skier.pop_charge > 0.0:
+		_run_event("cancel_pop") # Recorded at the same fixed tick as the live handoff.
+	if not paused:
+		_set_paused(true)
+
+
+func _consume_unfocused_input(event: InputEvent) -> bool:
+	if not _window_unfocused:
+		return false
+	# Some platforms pass controllers to background windows. Keep cached
+	# releases, but never activate Resume (or any other menu command) there.
+	if event is InputEventJoypadButton or event is InputEventJoypadMotion:
+		if _pads.has(event.device):
+			_pads[event.device].read(event)
+	get_viewport().set_input_as_handled()
+	return true
 
 
 ## Ice crystals drifting around the camera (they stay put in the world, so
@@ -891,9 +920,7 @@ func _on_menu(id: String) -> void:
 		"quit_no":
 			hud.menus.close_confirm()
 		"quit_yes":
-			_end_recording()
-			_flush_replay_save()
-			_checkpoint_progress()
+			_checkpoint_exit()
 			get_tree().quit()
 
 
@@ -1202,6 +1229,7 @@ func _begin_recording() -> void:
 		"engine": Engine.get_version_info().string, "platform": OS.get_name()}
 	if line_practice:
 		_rec.header.first_line_end_z = _line_end_z
+		_rec.header.first_line_judging = FIRST_LINE_DECK_JUDGING
 	elif jumps.active:
 		_rec.header.jump_session = jumps.selected
 	elif jam.active:
@@ -1696,6 +1724,15 @@ func lip_near(p: Vector3) -> float:
 	return best
 
 
+## The telemetry association in lip_near() also covers flat hops and the
+## shoulders of the ramp. A First Line stamp requires a launch on the actual
+## kicker and a touchdown past its deck, as in Jump Sessions and Park Jam.
+func _cleared_line_kicker(takeoff: Vector3, ramp: Dictionary) -> bool:
+	return takeoff.z >= float(ramp.z0) and takeoff.z <= float(ramp.lip) + 1.0 \
+			and absf(takeoff.x - terrain.center_x(takeoff.z) - float(ramp.d)) <= float(ramp.w) * 0.5 \
+			and skier.pos.z >= float(ramp.lip) + float(ramp.t)
+
+
 func _on_jump_report(info: Dictionary) -> void:
 	# A touchdown is a physical event, not necessarily a named trick. Rail
 	# catches and bails aren't landings; watching a replay earns nothing.
@@ -1704,10 +1741,16 @@ func _on_jump_report(info: Dictionary) -> void:
 	# Pop timing against the lip, in seconds: negative is early (popped on
 	# the ramp), positive is late (popped after the skis left the lip).
 	var lip := lip_near(info.pos) if info.source == "ground" else NAN
-	if line_practice and state == State.RACE and info.result in ["clean", "sketchy"]:
-		if lip == terrain.features[0].lip:
+	if line_practice and state == State.RACE and info.source == "ground" and info.result in ["clean", "sketchy"]:
+		if _play != null and int(_play.header.get("first_line_judging", 1)) < FIRST_LINE_DECK_JUDGING:
+			# Preserve historic scorecards from before explicit feature judging.
+			if lip == terrain.features[0].lip:
+				hud.line_landings[0] = true
+			elif lip == terrain.features[3].lip:
+				hud.line_landings[2] = true
+		elif _cleared_line_kicker(info.pos, terrain.features[0]):
 			hud.line_landings[0] = true
-		elif lip == terrain.features[3].lip:
+		elif _cleared_line_kicker(info.pos, terrain.features[3]):
 			hud.line_landings[2] = true
 	info["lip_dist"] = info.pos.z - lip if not is_nan(lip) else NAN
 	var timing := NAN
@@ -1872,6 +1915,24 @@ func _update_rumble(delta: float) -> void:
 
 
 # ------------------------------------------------------------- per frame --
+
+## Pause freezes simulation, not the player's hands. Observe releases before
+## GUI consumes menu keys/buttons, without taking ownership from another pad.
+## No pause ticks are recorded; the cancellation belongs to the next live tick.
+func _input(event: InputEvent) -> void:
+	if _consume_unfocused_input(event):
+		return
+	if not paused or state != State.RACE or _play != null or autopilot or skier.pop_charge <= 0.0:
+		return
+	if event is InputEventJoypadMotion and event.device == _pad.device and event.axis == JOY_AXIS_TRIGGER_LEFT:
+		_pad.read(event)
+	elif event is InputEventJoypadButton and event.device == _pad.device and event.button_index == JOY_BUTTON_A:
+		_pad.read(event)
+	elif not (event is InputEventKey and event.is_action_released("pop")):
+		return
+	if maxf(Input.get_action_strength("pop"), 1.0 if _pad.pop else _pad.lt) < Skier.POP_RELEASE:
+		_run_event("cancel_pop")
+
 
 func _unhandled_input(event: InputEvent) -> void:
 	# _route_pad updates the held state, so detect the edge before routing,
@@ -2436,6 +2497,15 @@ func _save_config() -> void:
 	changes.set_value("settings", "hints", hud.hints_enabled)
 	changes.set_value("settings", "assist", assist)
 	_write_config.call_deferred(changes, true)
+
+
+# A real exit ends the player's take just like returning to the title.
+# A practice, playback or empty take never replaces the full-run slot.
+func _checkpoint_exit() -> void:
+	if not autopilot or not _record_path.is_empty():
+		_end_recording()
+		_flush_replay_save()
+	_checkpoint_progress()
 
 
 # An unfinished live run still owns the stats already shown in the menu.

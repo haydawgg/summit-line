@@ -31,6 +31,11 @@ func _saved() -> int:
 	return int(cf.get_value("stats", "tricks", -1))
 
 
+func _same_take(a: Replay, b: Replay) -> bool:
+	return a != null and b != null and a.header == b.header and a.length == b.length \
+			and a.ticks == b.ticks and a.values == b.values and a.events == b.events
+
+
 func _drop_and_land() -> void:
 	var before := int(game.progress.stats.tricks)
 	_tap(KEY_ENTER)
@@ -84,6 +89,12 @@ func _run() -> void:
 
 	_drop_and_land()
 	expected = int(game.progress.stats.tricks)
+	# This take must differ from the previous one on disk.
+	for tick in 317:
+		game._tick(Game.SUBSTEP)
+	var closing_take := game._rec
+	_check(not _same_take(closing_take, Replay.load_file(Game.LAST_REPLAY)),
+			"Window-close fixture unexpectedly matched the old take")
 	# Keep the test runner alive for the fresh-launch assertions, but send
 	# the same synchronous close signal that the game window receives.
 	set_auto_accept_quit(false)
@@ -96,6 +107,23 @@ func _run() -> void:
 	await process_frame
 	_check(int(game.progress.stats.tricks) == expected and game.best_score == 4321 and game.ui_scale_i == 2,
 			"Fresh launch did not restore the total, personal best and unrelated settings")
+	_tap(KEY_F6)
+	_check(_same_take(game._play, closing_take), "F6 after a fresh launch returned the previous take, not the one closed mid-run")
+	var sealed := FileAccess.get_file_as_bytes(Game.LAST_REPLAY)
+	for tick in 24:
+		game._tick(Game.SUBSTEP)
+	root.close_requested.emit()
+	_check(FileAccess.get_file_as_bytes(Game.LAST_REPLAY) == sealed,
+			"Closing during playback replaced the saved run")
+	_tap(KEY_F6)
+	_tap(KEY_R)  # Start First Line from the Park title.
+	for tick in 48:
+		game._tick(Game.SUBSTEP)
+	_check(game.line_practice and game._rec != null and game._rec.length > 0,
+			"Window-close fixture did not enter live First Line practice")
+	root.close_requested.emit()
+	_check(FileAccess.get_file_as_bytes(Game.LAST_REPLAY) == sealed,
+			"Closing during practice replaced the full-run replay slot")
 	game.free()
 	var replays := dir.path_join("replays")
 	if DirAccess.dir_exists_absolute(replays):
