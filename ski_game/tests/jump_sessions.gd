@@ -90,6 +90,17 @@ func _save_and_replay() -> void:
 
 
 func _run() -> void:
+	# Practice deliberately persists goals and settings. Use a fresh profile
+	# even when launched directly instead of through the isolated suite runner.
+	var normal_dir := ProjectSettings.globalize_path("user://")
+	ProjectSettings.set_setting("application/config/use_custom_user_dir", true)
+	ProjectSettings.set_setting("application/config/custom_user_dir_name",
+			"Summit Line jump-session regression %d-%d" % [OS.get_process_id(), Time.get_ticks_usec()])
+	var test_dir := ProjectSettings.globalize_path("user://")
+	if test_dir == normal_dir or DirAccess.make_dir_recursive_absolute(test_dir) != OK:
+		push_error("Could not isolate the jump-session test profile")
+		quit(1)
+		return
 	root.size = Vector2i(1600, 900)
 	root.add_child(game)
 	game.set_process(false)
@@ -122,7 +133,24 @@ func _run() -> void:
 		_check(game.state == Game.State.RACE and j.active and not game.line_practice, "Incorrect launch")
 		_check(s.pos == j.start(game.terrain) and not game.has_marker and not s.riding_switch, "Wrong run-in")
 		_check(not hud.progress_bg.visible and not hud.park_box.visible, "Ordinary HUD leaked")
+		if i == 0:
+			root.content_scale_factor = Game.UI_SCALES[-1]
+			await process_frame
 		_ride(true)
+		if i == 0:
+			# The first frame includes the entry tween offset. Then resize the
+			# same open result; neither its retry nor return prompt may be clipped.
+			var panel_size := Vector2(JumpCard.WIDTH, JumpCard.PANEL_HEIGHT)
+			var card := game.jump_card
+			_check(root.get_visible_rect().encloses(Rect2(card.position, panel_size)), "Result enters offscreen at 130%")
+			root.content_scale_factor = 1.0
+			await process_frame
+			_check(card.position == Vector2(54, 164), "Resize lost the authored result position")
+			root.content_scale_factor = Game.UI_SCALES[-1]
+			await process_frame
+			_check(root.get_visible_rect().encloses(Rect2(card.position, panel_size)), "Open result clipped after resize")
+			root.content_scale_factor = 1.0
+			await process_frame
 		_check(j.outcome == "CLEAN" and j.trick == "Safety" and j.points > 0, "Grab not judged")
 		_check(j.stamps[i] == 3 and j.gained == 3 and j.best[i] == game.score, "Wrong goals")
 		_check(game.best_score == 1 and j.tries[i] == 1, "Full score or tries changed")
@@ -214,5 +242,7 @@ func _run() -> void:
 	_pad(JOY_BUTTON_X)
 	_check(game.mode == Game.Mode.RACE and not j.picking and not "JUMPS" in hud.title_hint.text, "Race entered jumps")
 	game.free()
+	DirAccess.remove_absolute(test_dir.path_join("summit_line.cfg"))
+	DirAccess.remove_absolute(test_dir)
 	print("Jump Sessions ", "FAILED" if failed else "passed")
 	quit(1 if failed else 0)

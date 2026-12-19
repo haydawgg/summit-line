@@ -34,7 +34,12 @@ func setup(hud: Hud, session: JumpSession) -> void:
 	hide()
 	hud.add_child(self)
 	hud.move_child(self, hud.pause_box.get_index())
-	get_viewport().size_changed.connect(queue_redraw)
+	get_viewport().size_changed.connect(_refit)
+
+
+func _refit() -> void:
+	if visible:
+		refresh(_hints)
 
 
 func preview(cam: Camera3D, lip: Vector3, end: Vector3) -> void:
@@ -64,7 +69,12 @@ func refresh(hints: bool) -> void:
 	if not visible:
 		return
 	_hints = hints
-	position = Vector2(54, 164) if j.picking or j.outcome != "" else Vector2(38, 32)
+	if j.picking or j.outcome != "":
+		# Keep the authored placement if it fits. Leave room for the 18-unit
+		# reveal so the return-to-menu prompt stays visible even at 130%.
+		position = Vector2(54, clampf(get_viewport_rect().size.y - PANEL_HEIGHT - 24.0, 0.0, 164.0))
+	else:
+		position = Vector2(38, 32)
 	queue_redraw()
 
 

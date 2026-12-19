@@ -85,6 +85,16 @@ static func approach(gate: Dictionary, position: Vector3, velocity: Vector3) -> 
 	return Vector2(distance, crossing.dot(forward.cross(Vector3.UP)))
 
 
+## A past crossing, not a steering instruction for the next gate.
+static func miss_text(lateral: float, penalty: float, coached: bool) -> String:
+	var label := "MISSED GATE"
+	if coached:
+		var by := absf(lateral) - HALF_WINDOW
+		var distance := "<0.1 m" if by < 0.1 else "%.1f m" % by
+		label = "MISSED %s BY %s" % ["RIGHT" if lateral > 0.0 else "LEFT", distance]
+	return "%s   +%.1f s" % [label, penalty]
+
+
 static func signed_time(gap: float) -> String:
 	if absf(gap) < 0.005:
 		return "0.00"

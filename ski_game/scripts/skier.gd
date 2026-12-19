@@ -2642,6 +2642,15 @@ func _ski_follow(world_xf: Transform3D, body_xf: Transform3D, cant: float) -> Tr
 	return body_xf.affine_inverse() * Transform3D(basis_t, pos_t)
 
 
+# Lift the baskets outside the boots as the arms recover, then ease into
+# the *next* stroke's actual plant direction before the phase wraps.
+func _push_recovery(hand: Vector3, side: float, t: float) -> Vector3:
+	var trailing := Vector3(side * 0.12, -0.55, -0.8).normalized()
+	var plant := (Vector3(side * 0.34, 0.0, 0.15) - hand).normalized()
+	var lift := Vector3(side * 0.16, 0.28, -0.04) * (4.0 * t * (1.0 - t))
+	return (trailing.lerp(plant, t) + lift).normalized()
+
+
 func _plant_offset(t: float, air := 0.0) -> Vector3:
 	var weight := smoothstep(0.0, 0.3, t) * (1.0 - smoothstep(0.6, 1.0, t)) * (1.0 - air)
 	return Vector3(_plant_side * 0.05, 0.03 - 0.08 * smoothstep(0.3, 0.5, t), 0.2) * weight
@@ -3281,11 +3290,19 @@ func _solve_pose(delta: float, mode: PosePass, settle := 0.0, fold := 0.0) -> vo
 	# forward low for the next stroke.
 	if push > 0.0:
 		var u := _push_ph
-		var tip_z := 0.15 - 0.9 * smoothstep(0.0, 0.4, u)
-		var planted := 1.0 - smoothstep(0.4, 0.55, u)
-		var swing_l := Vector3(0.12, -0.55, -0.8).lerp(Vector3(0.08, -0.85, 0.5), smoothstep(0.55, 1.0, u)).normalized()
-		var dl := (Vector3(0.34, 0.0, tip_z) - hand_l).normalized().lerp(swing_l, 1.0 - planted).normalized()
-		var dr := (Vector3(-0.34, 0.0, tip_z) - hand_r).normalized().lerp(Vector3(-swing_l.x, swing_l.y, swing_l.z), 1.0 - planted).normalized()
+		var dl: Vector3
+		var dr: Vector3
+		if display and physics_revision >= FIXED_CRASH_POSE_REVISION and u >= 0.55:
+			var recovery := smoothstep(0.55, 1.0, u)
+			dl = _push_recovery(hand_l, 1.0, recovery)
+			dr = _push_recovery(hand_r, -1.0, recovery)
+		else:
+			# Preserve the original drive, legacy replay drawing, and crash seed.
+			var tip_z := 0.15 - 0.9 * smoothstep(0.0, 0.4, u)
+			var planted := 1.0 - smoothstep(0.4, 0.55, u)
+			var swing_l := Vector3(0.12, -0.55, -0.8).lerp(Vector3(0.08, -0.85, 0.5), smoothstep(0.55, 1.0, u)).normalized()
+			dl = (Vector3(0.34, 0.0, tip_z) - hand_l).normalized().lerp(swing_l, 1.0 - planted).normalized()
+			dr = (Vector3(-0.34, 0.0, tip_z) - hand_r).normalized().lerp(Vector3(-swing_l.x, swing_l.y, swing_l.z), 1.0 - planted).normalized()
 		pd_l = pd_l.lerp(dl, push).normalized()
 		pd_r = pd_r.lerp(dr, push).normalized()
 	# The simulation still seeds crashes from the original pole aim.

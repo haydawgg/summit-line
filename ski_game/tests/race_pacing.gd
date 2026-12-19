@@ -17,6 +17,9 @@ class Session extends Game:
 	func _save_config() -> void:
 		writes += 1
 
+	func _flush_replay_save() -> void:
+		_pending_replay = null # Keep in-memory replay, never overwrite a player file.
+
 
 var game := Session.new()
 var failed := false
@@ -71,13 +74,17 @@ func _test_approach() -> void:
 	_check(is_nan(RacePace.approach(gate, start, -normal).y), "False projection when travelling away")
 
 
+func _key_state(code: Key, down: bool) -> void:
+	var event := InputEventKey.new()
+	event.physical_keycode = code
+	event.pressed = down
+	Input.parse_input_event(event)
+	Input.flush_buffered_events()
+
+
 func _key(code: Key) -> void:
-	for down in [true, false]:
-		var event := InputEventKey.new()
-		event.physical_keycode = code
-		event.pressed = down
-		Input.parse_input_event(event)
-		Input.flush_buffered_events()
+	_key_state(code, true)
+	_key_state(code, false)
 
 
 func _pad(button: JoyButton) -> void:
@@ -88,6 +95,62 @@ func _pad(button: JoyButton) -> void:
 		event.pressed = down
 		Input.parse_input_event(event)
 		Input.flush_buffered_events()
+
+
+# Same start and gate, ordinary keyboard steering; one tick of turn changes a
+# close miss into a clear. These near-miss examples use normal gameplay.
+func _test_gate_receipts() -> void:
+	var hud := game.hud
+	for sample: Array in [[44, "RIGHT"], [45, ""], [62, "LEFT"], [44, "OFF"]]:
+		var steer_ticks: int = sample[0]
+		var side: String = sample[1]
+		hud.set_hints(side != "OFF")
+		_key(KEY_SPACE)
+		var steered := 0
+		for i in 5000:
+			if game.state == Game.State.RACE and game.skier.pos.z > 10.0:
+				if steered == 0:
+					_key_state(KEY_A, true)
+				elif steered == steer_ticks:
+					_key_state(KEY_A, false)
+				steered += 1
+			game._tick(Game.SUBSTEP)
+			if game.next_gate > 0:
+				break
+		_key_state(KEY_A, false)
+		_check(game.next_gate == 1, "Did not reach first gate")
+		if side.is_empty():
+			_check(game.penalty == 0.0 and game.gates_passed == 1 and not "MISS" in hud.msg_label.text,
+					"Clean gate got a penalty or miss cue")
+		else:
+			_check(game.penalty == Game.MISS_PENALTY and game.gates_missed == 1, "Changed gate scoring")
+			var expected := "MISSED GATE   +2.0 s" if side == "OFF" else "MISSED %s BY 0.4 m   +2.0 s" % side
+			_check(hud.msg_label.text == expected,
+					"Did not identify measured miss: %s" % hud.msg_label.text)
+			_check(hud.msg_label.get_minimum_size().x <= 850.0, "Miss cue too wide at high UI scale")
+		var run := game._rec
+		game._rec = null # Do not persist synthetic runs when this suite is launched directly.
+		_key(KEY_BACKSPACE)
+		if side == "RIGHT":
+			game.start_replay(run)
+			for tick in run.length:
+				game._tick(Game.SUBSTEP)
+			_check(game.penalty == Game.MISS_PENALTY and game.gates_missed == 1
+					and hud.msg_label.text == "MISSED GATE   +2.0 s", "Replay score or uncoached feedback changed")
+			_key(KEY_BACKSPACE)
+	hud.set_hints(true)
+	# A catch-up tick can score a passed gate with both positions beyond it.
+	# Without an observed crossing, do not invent a miss distance.
+	_key(KEY_SPACE)
+	game._go()
+	var gate: Dictionary = game.course.gates[0]
+	var forward: Vector3 = gate.forward
+	var wide: Vector3 = gate.center + forward.cross(Vector3.UP) * 8.0
+	game.skier.pos = wide + 2.0 * forward
+	game._race_logic(Game.SUBSTEP, wide + forward)
+	_check(game.gates_missed == 1 and hud.msg_label.text == "MISSED GATE   +2.0 s", "Guessed a missed crossing")
+	game._rec = null
+	_key(KEY_BACKSPACE)
 
 
 func _run() -> void:
@@ -102,6 +165,7 @@ func _run() -> void:
 	await process_frame
 	_check(hud.mode_desc.get_minimum_size().x <= 900.0 and hud.mode_tips.get_minimum_size().x <= 900.0,
 			"Race title instructions too wide")
+	_test_gate_receipts()
 	_pad(JOY_BUTTON_A)
 	game._process(0.05)
 	_check(hud.race_panel.show_line and hud.race_box.visible, "No live sightline")
@@ -142,13 +206,19 @@ func _run() -> void:
 		var gate := game.course.gates[i]
 		var line: Vector3 = gate.center
 		var normal: Vector3 = gate.forward
+		var travel := normal
 		if i == 1:
-			line += normal.cross(Vector3.UP) * (RacePace.HALF_WINDOW + 0.1)
+			var right := normal.cross(Vector3.UP)
+			line += right * (RacePace.HALF_WINDOW + 0.02)
+			travel += right * 0.85 # End position is further out than the actual crossing.
 		if i == 10:
 			game.bonus = 1.0
 		game.race_time = (i + 1) * 3.0
-		game.skier.pos = line + normal
-		game._race_logic(Game.SUBSTEP, line - normal)
+		game.skier.pos = line + travel
+		game._race_logic(Game.SUBSTEP, line - travel)
+		if i == 1:
+			_check(hud.msg_label.text == "MISSED RIGHT BY <0.1 m   +2.0 s",
+					"Used tick endpoint, or rounded a real miss to zero")
 	game.race_time = 111.0
 	game._finish()
 	game._rec = null
