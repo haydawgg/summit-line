@@ -2269,14 +2269,20 @@ func _race_logic(delta: float, previous: Vector3) -> void:
 				var advance := travel.dot(along)
 				if advance > 0.0:
 					offset -= travel * clampf(past / advance, 0.0, 1.0)
-				var clear := absf(offset.dot(Vector3.UP.cross(along))) <= RacePace.HALF_WINDOW
+				# Same skier-right axis as the live sightline. Use the interpolated
+				# crossing, not the potentially much wider end of the physics tick.
+				var lateral := offset.dot(along.cross(Vector3.UP))
+				var clear := absf(lateral) <= RacePace.HALF_WINDOW
 				if clear:
 					gates_passed += 1
 					sfx.play("gate", -2.0, randf_range(0.9, 1.15))
 				else:
 					gates_missed += 1
 					penalty += MISS_PENALTY
-					hud.message("MISSED GATE   +%.1f s" % MISS_PENALTY, Color(1.0, 0.45, 0.4), 1.5)
+					# Catch-up after a non-crossing teleport has no known miss distance.
+					var crossed := advance > 0.0 and past <= advance
+					var cue := RacePace.miss_text(lateral, MISS_PENALTY, crossed and hud.hints_enabled and _play == null)
+					hud.message(cue, Color(1.0, 0.45, 0.4), 1.5)
 					sfx.play("miss", -6.0)
 				pace.cross(next_gate, clear, race_time + penalty - bonus)
 				checkpoint_z = g.z

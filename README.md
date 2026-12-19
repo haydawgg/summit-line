@@ -67,6 +67,8 @@ Menus work with the D-pad or arrow keys, **A / Enter** to select and **B / Esc**
 
 **Settings** (pause or title menu): graphics quality, fullscreen, UI scale, speed blur, hints, input overlay, jump telemetry, landing assist, race ghost, rumble strength, and master / effects / music volume. Use ← → or the D-pad to change a value; everything is saved.
 
+Try a slow Park start and hold **Shift / RT** to double-pole. Watch the baskets lift and come forward into the next plant. [Compare the measured pole motion before and after](docs/ski-flow/pole-recovery.svg).
+
 For a spin, wind up with the right stick or Left/Right, then center it as you release Pop. Wind-up still builds gradually; your release no longer waits for the smoothing to catch up. A grab needs a quarter-second hold to count. Switching to another grab earns a distinct trick; regrabbing the same one adds held time, not another base award.
 
 On results, **F5** saves the run you just finished and **F6** watches the same run. During a run, F5 saves a copy through the last recorded tick without stopping you; F6 ends the run and plays those inputs back. Watching cannot change your records or next run's setup. Press **F6** again or **Backspace / Back** to leave playback.
@@ -81,7 +83,7 @@ On a rail or box, tap **X / B** once to switch up. A quick press still registers
 
 ## Racing your own pace
 
-Choose **Giant Slalom** with Tab or LB / RB. Press **Space / A** to race. The top-left card counts down to the next red or blue gate. With hints on (**H / R3**), the dot shows where your current heading would cross its plane. Keep it between the two posts. An amber dot is outside; it won't steer for you.
+Choose **Giant Slalom** with Tab or LB / RB. Press **Space / A** to race. The top-left card counts down to the next red or blue gate. With hints on (**H / R3**), the dot shows where your current heading would cross its plane. Keep it between the two posts. An amber dot is outside; it won't steer for you. If you miss, the hint tells you which side you crossed on and by how much (for example, **MISSED RIGHT BY 0.4 m**). That's the distance beyond the scoring window, not the distance to the centre. With hints off, you see just the penalty.
 
 Each mark is a gate. On your first run the card shows your time at the last crossing, including penalties and trick credits. Finish to set a reference. On later runs a negative split means you're ahead of that run at the same gate. The reference is **one complete run**, not a collection of fast sections.
 

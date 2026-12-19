@@ -31,6 +31,7 @@ func _check_pins() -> void:
 	var context := "%s at %s (%s, %.0f%%)" % [JumpSession.SIZES[game.jumps.selected], root.size, view,
 			100.0 * root.content_scale_factor]
 	var panel := Rect2(card.position, Vector2(JumpCard.WIDTH, JumpCard.PANEL_HEIGHT))
+	_check(root.get_visible_rect().encloses(panel), context + ": picker extends past the viewport")
 	for point: Vector3 in [card._lip, card._end]:
 		var pixel := game.cam.unproject_position(point)
 		_check(not panel.has_point(pixel), context + ": marker hidden behind picker")
