@@ -65,7 +65,7 @@ A gamepad is recommended. The sticks are radially dead-zoned, softened near the 
 
 Menus work with the D-pad or arrow keys, **A / Enter** to select and **B / Esc** to go back. Quitting asks for confirmation; there is no single-key quit. The mouse pointer hides while you ride and comes back in menus.
 
-**Settings** (pause or title menu): graphics quality, fullscreen, UI scale, speed blur, hints, input overlay, jump telemetry, landing assist, race ghost, rumble strength, and master / effects / music volume. Use ← → or the D-pad to change a value; everything is saved.
+**Settings** (pause or title menu): graphics quality, fullscreen, UI scale, speed blur, hints, input overlay, jump telemetry, landing assist, race ghost, rumble strength, and master / effects / music volume. Use ← → or the D-pad to change a value. Input overlay and jump telemetry stay set after relaunch. While watching a replay, F1, F2, F3, F7 and H / R3 preview changes for that take only. Open **Settings** to keep a display change after leaving playback.
 
 For a spin, wind up with the right stick or Left/Right, then center it as you release Pop. Wind-up still builds gradually; your release no longer waits for the smoothing to catch up. A grab needs a quarter-second hold to count. Switching to another grab earns a distinct trick; regrabbing the same one adds held time, not another base award.
 
@@ -85,7 +85,7 @@ Choose **Giant Slalom** with Tab or LB / RB. Press **Space / A** to race. The to
 
 Each mark is a gate. On your first run the card shows your time at the last crossing, including penalties and trick credits. Finish to set a reference. On later runs a negative split means you're ahead of that run at the same gate. The reference is **one complete run**, not a collection of fast sections.
 
-At the finish compare four nine-gate sectors. **VS PACE** is the time gained or lost in that sector alone; the last one includes the run to the finish banner. Press **Space / A** to race again. A faster full run replaces the reference on the next attempt. Older best times stay on file even if they have no splits. Watching a replay won't set a record.
+At the finish compare four sectors. Classic has nine gates per sector; Daily varies. The live card and finish board use the same boundaries. **VS PACE** is the time gained or lost in that sector alone; the last one includes the run to the finish banner. Press **Space / A** to race again. A faster full run replaces the reference on the next attempt. Older best times stay on file even if they have no splits. Watching a replay won't set a record.
 
 ## First Line practice
 

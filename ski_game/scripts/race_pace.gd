@@ -52,6 +52,20 @@ func finish(adjusted: float, eligible: bool) -> bool:
 	return false
 
 
+## End of each timing sector in gates completed (also the next gate's index).
+static func sector_end(gate_count: int, sector: int) -> int:
+	@warning_ignore("integer_division")
+	return (sector + 1) * gate_count / SECTORS
+
+
+## Zero-based index, including the run-out in the last timing sector.
+static func sector_for_gate(gate_count: int, index: int) -> int:
+	for sector in SECTORS - 1:
+		if index < sector_end(gate_count, sector):
+			return sector
+	return SECTORS - 1
+
+
 ## Sections are deltas, not cumulative splits. Penalties and trick credits
 ## only affect the section in which they were earned.
 func sectors() -> Array[Dictionary]:
@@ -60,7 +74,7 @@ func sectors() -> Array[Dictionary]:
 		return rows
 	var first := 0
 	for i in SECTORS:
-		var end := (i + 1) * total / SECTORS
+		var end := sector_end(total, i)
 		var boundary := total if end == total else end - 1
 		var duration := splits[boundary] - (0.0 if first == 0 else splits[first - 1])
 		var gap := NAN

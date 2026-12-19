@@ -995,6 +995,7 @@ func _clear_popups() -> void:
 
 
 func clear_run_feedback() -> void:
+	race_panel.reset_for_run()
 	hide_finish()
 	hide_replay_notice()
 	_clear_popups()
@@ -1167,8 +1168,8 @@ func update_overlay(s: Skier) -> void:
 	pad.queue_redraw()
 
 
-func toggle_telemetry() -> void:
-	telemetry.visible = not telemetry.visible
+func set_telemetry(on: bool) -> void:
+	telemetry.visible = on
 	telemetry._fit()
 	telemetry.queue_redraw()
 
@@ -1179,8 +1180,8 @@ func set_jumps(jumps: Array[Dictionary]) -> void:
 	telemetry.queue_redraw()
 
 
-func toggle_overlay() -> void:
-	_pad_on = not _pad_on
+func set_input_overlay(on: bool) -> void:
+	_pad_on = on
 	pad.visible = _pad_on and not title_box.visible
 
 

@@ -124,6 +124,7 @@ var ui_scale_i := 1
 var rumble_i := 2
 var volumes := {"master": 10, "effects": 10, "music": 5}
 var ghost_on := true
+var _telemetry_preference := false
 var daily := false
 var course_seed := CLASSIC_SEED
 var _switching := false
@@ -266,10 +267,10 @@ func _ready() -> void:
 	add_child(sfx)
 	add_child(Music.new())  # after Sfx, which creates the Music bus
 
-	if _telemetry_print:
-		hud.toggle_telemetry()
 	_build_world(mode)
 	_load_best()
+	# The command-line debug view is not the player's saved choice.
+	hud.set_telemetry(_telemetry_preference or _telemetry_print)
 	ghost.load_from(GHOST_PATH)
 	if FileAccess.file_exists(LAST_REPLAY):
 		last_replay = Replay.load_file(LAST_REPLAY)
@@ -946,6 +947,11 @@ func _settings_values() -> Dictionary:
 	}
 
 
+## Persistent view keys edited through Settings, separate from replay hotkeys.
+const DISPLAY_PREF_KEYS := {"quality": "quality", "blur": "speed_blur", "hints": "hints",
+	"overlay": "input_overlay", "telemetry": "jump_telemetry"}
+
+
 ## One settings line changed. Toggles flip either way; levels step and stop.
 func _on_setting(id: String, dir: int) -> void:
 	match id:
@@ -964,11 +970,9 @@ func _on_setting(id: String, dir: int) -> void:
 			hud.set_hints(not hud.hints_enabled)
 			jump_card.refresh(hud.hints_enabled)
 		"overlay":
-			hud.toggle_overlay()
-			if jumps.picking or (jumps.active and state == State.FINISHED):
-				hud.pad.hide()
+			_toggle_input_overlay()
 		"telemetry":
-			hud.toggle_telemetry()
+			_toggle_jump_telemetry()
 		"assist":
 			_cycle_assist()
 		"ghost":
@@ -981,8 +985,25 @@ func _on_setting(id: String, dir: int) -> void:
 		"master", "effects", "music":
 			volumes[id] = clampi(int(volumes[id]) + dir, 0, VOLUME_STEPS)
 			sfx.set_volume(id, float(volumes[id]) / VOLUME_STEPS)
+	if _play != null and DISPLAY_PREF_KEYS.has(id):
+		var key: String = DISPLAY_PREF_KEYS[id]
+		_replay_setup.display[key] = _display_preferences()[key]
+		if id == "telemetry":
+			_replay_setup.telemetry_visible = hud.telemetry.visible
 	_save_config()
 	hud.menus.refresh_settings(_settings_values())
+
+
+func _toggle_input_overlay() -> void:
+	hud.set_input_overlay(not hud._pad_on)
+	if jumps.picking or (jumps.active and state == State.FINISHED):
+		hud.pad.hide()
+
+
+func _toggle_jump_telemetry(keep := true) -> void:
+	hud.set_telemetry(not hud.telemetry.visible)
+	if keep:
+		_telemetry_preference = hud.telemetry.visible
 
 
 func _apply_display() -> void:
@@ -1306,11 +1327,11 @@ func _begin_playback(r: Replay) -> void:
 		pace.begin(course.gates.size())
 	if jam.active:
 		jam.begin(jam.attempt, true, h.get("jam_reference", []), ParkJam.checked_route(h.get("jam_reference_route", "")), r)
-	# These are working state for recorded respawns, markers and view options,
-	# never defaults for the next player-controlled run.
+	# Recorded respawns and markers are temporary, as are display hotkeys.
+	# Explicit changes in Settings can update the saved display choices.
 	_replay_setup = {"speed": spawn_i, "switch": spawn_switch, "marker": has_marker,
 		"pos": marker_pos, "yaw": marker_yaw, "jumps": jump_log,
-		"hints": hud.hints_enabled, "blur": hud.blur_enabled, "quality": quality,
+		"display": _display_preferences(), "telemetry_visible": hud.telemetry.visible,
 		"seed": player_seed, "race_refs": race_refs}
 	jump_log = []
 	hud.set_jumps(jump_log)
@@ -1366,10 +1387,13 @@ func _restore_replay_setup() -> void:
 	hud.set_jumps(jump_log)
 	skier.assist = assist
 	hud.set_assist(ASSIST_NAMES[assist])
-	hud.set_hints(_replay_setup.hints)
-	hud.blur_enabled = _replay_setup.blur
-	if quality != _replay_setup.quality:
-		quality = _replay_setup.quality
+	var display: Dictionary = _replay_setup.display
+	hud.set_hints(display.hints)
+	hud.blur_enabled = display.speed_blur
+	hud.set_input_overlay(display.input_overlay)
+	hud.set_telemetry(_replay_setup.telemetry_visible)
+	if quality != display.quality:
+		quality = display.quality
 		_apply_quality()
 	var refs: Dictionary = _replay_setup.race_refs
 	if not refs.is_empty():
@@ -1910,26 +1934,31 @@ func _unhandled_input(event: InputEvent) -> void:
 		jump_card.refresh(hud.hints_enabled)
 		if state != State.TITLE and not paused:
 			hud.message("HINTS " + ("ON" if hud.hints_enabled else "OFF"))
-		_save_config()
+		if _play == null:
+			_save_config()
 		return
 	if event.is_action_pressed("overlay"):
-		hud.toggle_overlay()
-		if jumps.picking or (jumps.active and state == State.FINISHED):
-			hud.pad.hide()
+		_toggle_input_overlay()
+		if _play == null:
+			_save_config()
 		return
 	if event.is_action_pressed("speed_blur"):
 		hud.blur_enabled = not hud.blur_enabled
 		hud.message("SPEED BLUR " + ("ON" if hud.blur_enabled else "OFF"))
-		_save_config()
+		if _play == null:
+			_save_config()
 		return
 	if event.is_action_pressed("quality"):
 		quality = (quality + 2) % QUALITY_NAMES.size()
 		_apply_quality()
 		hud.message("GRAPHICS: " + QUALITY_NAMES[quality], Color(0.6, 0.85, 1.0), 1.2)
-		_save_config()
+		if _play == null:
+			_save_config()
 		return
 	if event.is_action_pressed("telemetry"):
-		hud.toggle_telemetry()
+		_toggle_jump_telemetry(_play == null)
+		if _play == null:
+			_save_config()
 		return
 	if jumps.picking:
 		_jump_menu(event)
@@ -2392,6 +2421,8 @@ func _load_best() -> void:
 		quality = clampi(cf.get_value("settings", "quality", quality), 0, QUALITY_NAMES.size() - 1)
 		hud.blur_enabled = cf.get_value("settings", "speed_blur", hud.blur_enabled)
 		hud.set_hints(cf.get_value("settings", "hints", hud.hints_enabled))
+		hud.set_input_overlay(bool(cf.get_value("settings", "input_overlay", hud._pad_on)))
+		_telemetry_preference = bool(cf.get_value("settings", "jump_telemetry", _telemetry_preference))
 		fullscreen = bool(cf.get_value("settings", "fullscreen", fullscreen))
 		ui_scale_i = clampi(cf.get_value("settings", "ui_scale", ui_scale_i), 0, UI_SCALES.size() - 1)
 		rumble_i = clampi(cf.get_value("settings", "rumble", rumble_i), 0, RUMBLE_LEVELS.size() - 1)
@@ -2404,8 +2435,14 @@ func _load_best() -> void:
 			hud.set_assist(ASSIST_NAMES[assist])
 
 
+func _display_preferences() -> Dictionary:
+	return {"quality": quality, "speed_blur": hud.blur_enabled, "hints": hud.hints_enabled,
+		"input_overlay": hud._pad_on, "jump_telemetry": _telemetry_preference}
+
+
 ## Capture live values now, write after input/simulation (including on a
-## finish tick). Replay settings and scores never enter this snapshot.
+## finish tick). A replay can save device preferences, but not its records
+## or recorded physics settings.
 func _save_config() -> void:
 	if autopilot:
 		return
@@ -2415,6 +2452,9 @@ func _save_config() -> void:
 	changes.set_value("settings", "ui_scale", ui_scale_i)
 	changes.set_value("settings", "rumble", rumble_i)
 	changes.set_value("settings", "ghost", ghost_on)
+	var display: Dictionary = _display_preferences() if _play == null else _replay_setup.display
+	for key: String in display:
+		changes.set_value("settings", key, display[key])
 	for group in volumes:
 		changes.set_value("audio", group, volumes[group])
 	if _play != null:
@@ -2431,9 +2471,6 @@ func _save_config() -> void:
 	changes.set_value("jumps", "stamps", jumps.stamps)
 	changes.set_value("jumps", "best", jumps.best)
 	changes.set_value("jumps", "tries", jumps.tries)
-	changes.set_value("settings", "quality", quality)
-	changes.set_value("settings", "speed_blur", hud.blur_enabled)
-	changes.set_value("settings", "hints", hud.hints_enabled)
 	changes.set_value("settings", "assist", assist)
 	_write_config.call_deferred(changes, true)
 

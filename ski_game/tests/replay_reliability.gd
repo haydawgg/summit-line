@@ -85,14 +85,23 @@ func _drive_race() -> void:
 	_axis(JOY_AXIS_TRIGGER_RIGHT, 1.0 if not skier.airborne and absf(error) < 0.1 else 0.0)
 
 
-func _finish_live(drive := false) -> void:
+func _finish_live(drive := false, sectors_by_crossing := {}) -> void:
+	var remaining: Dictionary = sectors_by_crossing.duplicate()
 	for i in MAX_RUN_TICKS:
 		if game.state != Game.State.RACE:
 			break
 		if drive and i % 16 == 0:
 			_drive_race()
 		_steps(1)
+		if remaining.has(game.next_gate):
+			game._process(0.0)
+			var expected := "SECTOR  %d / 4" % remaining[game.next_gate]
+			_check(game.hud.race_panel._sector_caption() == expected,
+					"Next gate after crossing %d should show %s" % [game.next_gate, expected])
+			remaining.erase(game.next_gate)
 	_check(game.state == Game.State.FINISHED, "Run never reached its normal results")
+	if not sectors_by_crossing.is_empty():
+		_check(remaining.is_empty(), "Did not observe every live sector boundary")
 	if drive:
 		_axis(JOY_AXIS_LEFT_X, 0.0)
 		_axis(JOY_AXIS_TRIGGER_RIGHT, 0.0)
@@ -176,6 +185,7 @@ func _run() -> void:
 	game.set_process(false)
 	await process_frame
 	await _park()
+	_sector_partitions()
 	await _race_and_transitions()
 	await _imported_practice()
 	game.free()
@@ -259,6 +269,32 @@ func _park() -> void:
 	_check(_live_setup() == setup and _profile() == profile and not game.paused
 			and not game.hud.pause_box.visible and game.hud.title_box.visible,
 			"Early exit from paused replay leaked state or left the menu paused")
+
+
+func _sector_partitions() -> void:
+	# Check both divisible and uneven gate totals. Timing uses one full-run
+	# reference and the same partition as the live gate ruler.
+	for gate_count in range(32, 45):
+		var pace := RacePace.new()
+		pace.begin(gate_count)
+		for gate in gate_count:
+			pace.cross(gate, true, (gate + 1) * 2.0)
+		var finish_time := 2.0 * gate_count + 4.0
+		pace.finish(finish_time, true)
+		var rows := pace.sectors()
+		var match_grid := rows.size() == 4
+		var covered := 0
+		var timed := 0.0
+		for sector in rows.size():
+			var row: Dictionary = rows[sector]
+			match_grid = match_grid and row.start == covered + 1
+			for gate in range(row.start - 1, row.end):
+				match_grid = match_grid and RacePace.sector_for_gate(gate_count, gate) == sector
+				covered += 1
+			timed += row.time
+		_check(match_grid and covered == gate_count and timed == finish_time
+				and RacePace.sector_for_gate(gate_count, gate_count) == 3,
+				"Bad live/timing sector partition for %d gates" % gate_count)
 
 
 func _race_and_transitions() -> void:
@@ -353,9 +389,23 @@ func _cross_layout_records() -> void:
 	var classic_pace := game.pace.best
 	var classic_track := game.ghost.track
 	var classic_yaws := game.ghost.yaws
+	var panel := game.hud.race_panel
+	_drop_in()
+	game._process(0.0)
+	_check(game.next_gate == 0 and panel._split == "TO BEAT" and panel._caption == Hud.fmt_time(classic_time),
+			"Classic first gate did not show the saved pace")
+	_tap(KEY_BACKSPACE)
 	_tap(KEY_J)
 	_drop_in()
-	_finish_live(true)
+	game._process(0.0)
+	_check(game.next_gate == 0 and game.pace.target.is_empty() and panel._split == "SET A PACE",
+			"First Daily drop-in reused Classic's gate-one pace")
+	_finish_live(true, {8: 1, 9: 2, 18: 2, 19: 3, 27: 3, 28: 4, 38: 4})
+	var sections: Array[Vector2i] = []
+	for row in game.pace.sectors():
+		sections.append(Vector2i(row.start, row.end))
+	_check(sections == [Vector2i(1, 9), Vector2i(10, 19), Vector2i(20, 28), Vector2i(29, 38)],
+			"38-gate Daily finish board no longer matches the live sectors")
 	await process_frame
 	await process_frame
 	var daily_time := game.best_time
@@ -396,6 +446,9 @@ func _cross_layout_records() -> void:
 			and is_equal_approx(game.best_time, classic_time) and _same_pace(game.pace.target, classic_pace)
 			and game.ghost.track == classic_track and game.ghost.yaws == classic_yaws,
 			"Foreign Classic replay used Daily references")
+	game._process(0.0)
+	_check(panel._split == "TO BEAT" and panel._caption == Hud.fmt_time(classic_time),
+			"Classic replay did not display its comparison")
 	_steps(120)  # Partial take naturally ends on the title.
 	_tap(KEY_H)  # A normal subsequent settings save must not erase Daily splits.
 	await process_frame
@@ -407,6 +460,11 @@ func _cross_layout_records() -> void:
 			and _same_pace(game.pace.best, daily_pace) and _same_pace(saved, daily_pace)
 			and is_equal_approx(game.best_time, daily_time) and game.ghost.track == daily_track
 			and game.ghost.yaws == daily_yaws, "Natural replay exit and settings save erased Daily PB splits")
+	_drop_in()
+	game._process(0.0)
+	_check(game.next_gate == 0 and panel._split == "TO BEAT" and panel._caption == Hud.fmt_time(daily_time),
+			"Live Daily pace still showed Classic's comparison after exiting replay")
+	_tap(KEY_BACKSPACE)
 	_tap(KEY_J)
 
 
