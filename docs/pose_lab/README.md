@@ -13,6 +13,7 @@ used.
 - [One-handed grabs, before and after](grab_comparison.jpg) — the first
   park kicker at the same frame and the Tip and Blunt quarter views. Both
   columns use matching cameras, crops, and the segmented rig.
+- [Touchdown motion study](touchdown/README.md) — a tucked glove handoff and shoulder spotting through a switch 180.
 - `../../ski_game/tests/golden/pose_golden.json` — checked-in joint and
   rig-pose snapshot for every scenario (`res://tests/golden/pose_golden.json`).
 
